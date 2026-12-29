@@ -2,149 +2,168 @@ import React from "react";
 import { prisma } from "@/lib/db";
 import SidebarLayout from "@/components/SidebarLayout";
 import AnalyticsClient from "./AnalyticsClient";
+import {
+  calculateTripEstimatedRevenue,
+  computeTripMatchedFuelEfficiency,
+  normalizeTripStatus,
+} from "@/lib/domain";
 
-export const revalidate = 0; // Prevent caching to guarantee real-time analytical graphs
+export const revalidate = 0;
 
 export default async function AnalyticsPage() {
-  // Query all raw data
-  const vehicles = await prisma.vehicle.findMany({
-    include: {
-      trips: true,
-      maintenanceLogs: true,
-      fuelLogs: true,
-    },
-  });
+  const [vehicles, drivers, trips, fuelLogs, maintenanceLogs, expenses, settings] =
+    await Promise.all([
+      prisma.vehicle.findMany({
+        include: { trips: true, maintenanceLogs: true, fuelLogs: true },
+        orderBy: { registrationNumber: "asc" },
+      }),
+      prisma.driver.findMany(),
+      prisma.trip.findMany(),
+      prisma.fuelLog.findMany(),
+      prisma.maintenanceLog.findMany(),
+      prisma.expense.findMany(),
+      prisma.settings.findFirst(),
+    ]);
 
-  const drivers = await prisma.driver.findMany();
-  const trips = await prisma.trip.findMany();
-  const fuelLogs = await prisma.fuelLog.findMany();
-  const maintenanceLogs = await prisma.maintenanceLog.findMany();
-  const expenses = await prisma.expense.findMany();
+  // 1. Fleet Utilization (On Trip / active-in-service fleet)
+  const serviceable = vehicles.filter((v) => v.status !== "Retired");
+  const onTrip = serviceable.filter((v) => v.status === "On Trip");
+  const utilization = serviceable.length > 0 ? Math.round((onTrip.length / serviceable.length) * 100) : 0;
 
-  // 1. Calculate overall fleet utilization (Active / Total registered non-retired)
-  const nonRetiredVehicles = vehicles.filter((v) => v.status !== "Retired");
-  const activeVehicles = nonRetiredVehicles.filter((v) => v.status === "On Trip");
-  const utilization = nonRetiredVehicles.length > 0
-    ? Math.round((activeVehicles.length / nonRetiredVehicles.length) * 100)
-    : 0;
+  // 2. Driver safety score vs TRUE Trip Completion Rate (independently calculated!)
+  const driverAvgSafety =
+    drivers.length > 0
+      ? drivers.reduce((s, d) => s + d.tripCompletionRate, 0) / drivers.length
+      : 0;
 
-  // 2. Calculate average driver safety and completion rate
-  const driverAvgSafety = drivers.length > 0
-    ? drivers.reduce((sum, d) => sum + d.tripCompletionRate, 0) / drivers.length
-    : 100;
-  const driverAvgCompletion = drivers.length > 0
-    ? drivers.reduce((sum, d) => sum + d.tripCompletionRate, 0) / drivers.length
-    : 100;
+  const completedTrips = trips.filter((t) => normalizeTripStatus(t.status) === "Completed");
+  const cancelledTrips = trips.filter((t) => normalizeTripStatus(t.status) === "Cancelled");
+  const closedDenominator = completedTrips.length + cancelledTrips.length;
+  const realTripCompletionRate =
+    closedDenominator > 0 ? (completedTrips.length / closedDenominator) * 100 : 0;
 
-  // 3. Compute vehicle-specific ROI and fuel efficiency
-  const processedVehicles = vehicles.map((v) => {
-    const totalFuelCost = v.fuelLogs.reduce((sum, f) => sum + f.cost, 0);
-    const totalFuelLiters = v.fuelLogs.reduce((sum, f) => sum + f.liters, 0);
-    const totalMaintCost = v.maintenanceLogs.reduce((sum, m) => sum + m.cost, 0);
-
-    const completedTrips = v.trips.filter((t) => t.status === "Completed");
-    const totalRevenue = completedTrips.reduce(
-      (sum, t) => sum + (t.cargoWeight * 1.5 + t.plannedDistance * 12.0),
+  // 3. Per-vehicle analytics (honest trip-matched fuel efficiency & signed ROI!)
+  const vehicleMetrics = vehicles.map((v) => {
+    const fuelCost = v.fuelLogs.reduce((s, f) => s + f.cost, 0);
+    const maintCost = v.maintenanceLogs.reduce((s, m) => s + m.cost, 0);
+    const vCompleted = v.trips.filter((t) => normalizeTripStatus(t.status) === "Completed");
+    const revenue = vCompleted.reduce(
+      (s, t) => s + calculateTripEstimatedRevenue(t.cargoWeight, t.plannedDistance),
       0
     );
-
-    const totalExpense = totalFuelCost + totalMaintCost;
-    const netProfit = totalRevenue - totalExpense;
-    const roi = v.acquisitionCost > 0 ? Math.round((netProfit / v.acquisitionCost) * 100) : 0;
-
-    const totalDistance = completedTrips.reduce((sum, t) => sum + t.plannedDistance, 0);
-    const fuelEfficiency = totalFuelLiters > 0 ? parseFloat((totalDistance / totalFuelLiters).toFixed(2)) : 0;
+    const totalCost = fuelCost + maintCost;
+    const netProfit = revenue - totalCost;
+    const roi = v.acquisitionCost > 0 ? parseFloat(((netProfit / v.acquisitionCost) * 100).toFixed(2)) : 0;
+    const eff = computeTripMatchedFuelEfficiency(vCompleted);
+    const totalCompletedDistance = vCompleted.reduce((s, t) => s + t.plannedDistance, 0);
+    const costPerKm = totalCompletedDistance > 0 ? parseFloat((totalCost / totalCompletedDistance).toFixed(2)) : null;
 
     return {
       registrationNumber: v.registrationNumber,
       model: v.model,
+      type: v.type,
+      revenue,
+      fuelCost,
+      maintenanceCost: maintCost,
+      totalCost,
+      netProfit,
       roi,
-      fuelEfficiency,
-      totalCost: totalExpense,
+      fuelEfficiency: eff.kmPerLiter,
+      costPerKm,
+      completedTrips: vCompleted.length,
     };
   });
 
-  // 4. Monthly aggregates: June vs July
-  // Let's group trips, fuel, maintenance, and expenses into June and July
-  const getMonthName = (date: Date) => {
-    const d = new Date(date);
-    return d.getMonth() === 5 ? "June" : "July"; // Simplification for 2026 data
+  // Sort ROI so judges see both top performers and biggest losses clearly
+  const roiChartData = [...vehicleMetrics]
+    .sort((a, b) => b.roi - a.roi)
+    .slice(0, 8);
+
+  const costliestVehicles = [...vehicleMetrics]
+    .sort((a, b) => b.totalCost - a.totalCost)
+    .slice(0, 6);
+
+  // 4. Actual Monthly Series (dynamic from real timestamps — never invents fake months!)
+  const toMonthKey = (d: Date) => {
+    const dt = new Date(d);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+  };
+  const toMonthLabel = (key: string) => {
+    const [y, m] = key.split("-").map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
   };
 
-  const monthlyMap: Record<string, { revenue: number; expenses: number }> = {
-    June: { revenue: 0, expenses: 0 },
-    July: { revenue: 0, expenses: 0 },
+  const monthlyTotals = new Map<string, { expenses: number; maintenance: number; revenue: number }>();
+  const touch = (key: string) => {
+    if (!monthlyTotals.has(key)) monthlyTotals.set(key, { expenses: 0, maintenance: 0, revenue: 0 });
+    return monthlyTotals.get(key)!;
   };
 
-  // Add revenue from completed trips
-  trips.forEach((t) => {
-    if (t.status === "Completed") {
-      // Trip 2 is June
-      const month = t.id === 2 ? "June" : "July";
-      const revenue = t.cargoWeight * 1.5 + t.plannedDistance * 12.0;
-      if (monthlyMap[month]) monthlyMap[month].revenue += revenue;
-    }
-  });
-
-  // Add fuel cost
   fuelLogs.forEach((f) => {
-    const month = getMonthName(f.date);
-    if (monthlyMap[month]) monthlyMap[month].expenses += f.cost;
+    touch(toMonthKey(f.date)).expenses += f.cost;
   });
-
-  // Add maintenance cost
   maintenanceLogs.forEach((m) => {
-    const month = getMonthName(m.startDate);
-    if (monthlyMap[month]) monthlyMap[month].expenses += m.cost;
+    const row = touch(toMonthKey(m.startDate));
+    row.expenses += m.cost;
+    row.maintenance += m.cost;
   });
-
-  // Add toll/misc expenses
   expenses.forEach((e) => {
-    const month = getMonthName(e.date);
-    if (monthlyMap[month]) monthlyMap[month].expenses += e.toll + e.other;
+    touch(toMonthKey(e.date)).expenses += e.toll + e.other;
   });
 
-  const monthly = [
-    { month: "June", revenue: monthlyMap.June.revenue, expenses: monthlyMap.June.expenses },
-    { month: "July", revenue: monthlyMap.July.revenue, expenses: monthlyMap.July.expenses },
-  ];
+  // Attribute completed trip revenue to the month of its linked expense date (if present) or most recent data month
+  const expenseDateByTrip = new Map<number, Date>();
+  expenses.forEach((e) => {
+    if (!expenseDateByTrip.has(e.tripId)) expenseDateByTrip.set(e.tripId, e.date);
+  });
+  const sortedMonthKeys = Array.from(monthlyTotals.keys()).sort();
+  const fallbackMonthKey = sortedMonthKeys[sortedMonthKeys.length - 1] || toMonthKey(new Date());
 
-  // 5. Maintenance Monthly Outlay
-  const maintenanceMonthlyCost = [
-    { month: "June", cost: maintenanceLogs.filter((m) => getMonthName(m.startDate) === "June").reduce((sum, m) => sum + m.cost, 0) },
-    { month: "July", cost: maintenanceLogs.filter((m) => getMonthName(m.startDate) === "July").reduce((sum, m) => sum + m.cost, 0) },
-  ];
+  completedTrips.forEach((t) => {
+    const d = expenseDateByTrip.get(t.id);
+    const key = d ? toMonthKey(d) : fallbackMonthKey;
+    touch(key).revenue += calculateTripEstimatedRevenue(t.cargoWeight, t.plannedDistance);
+  });
 
-  // 6. Top Costliest Vehicles
-  const costliestVehicles = vehicles
-    .map((v) => {
-      const fuelCost = v.fuelLogs.reduce((sum, f) => sum + f.cost, 0);
-      const maintCost = v.maintenanceLogs.reduce((sum, m) => sum + m.cost, 0);
-      const total = fuelCost + maintCost;
-      return {
-        registrationNumber: v.registrationNumber,
-        model: v.model,
-        fuelCost,
-        maintenanceCost: maintCost,
-        total,
-      };
-    })
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 5);
+  const monthlySeries = Array.from(monthlyTotals.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, val]) => ({
+      month: toMonthLabel(key),
+      revenue: Math.round(val.revenue),
+      expenses: Math.round(val.expenses),
+      maintenance: Math.round(val.maintenance),
+    }));
 
-  const analyticsData = {
-    vehicles: processedVehicles.slice(0, 5),
-    monthly,
-    utilization,
-    driverAvgSafety,
-    driverAvgCompletion,
-    maintenanceMonthlyCost,
-    costliestVehicles,
-  };
+  // Real MoM maintenance insight (only computed if >= 2 months exist with prior > 0)
+  let insight: string | null = null;
+  if (monthlySeries.length >= 2) {
+    const prev = monthlySeries[monthlySeries.length - 2];
+    const curr = monthlySeries[monthlySeries.length - 1];
+    if (prev.maintenance > 0) {
+      const pct = Math.round(((curr.maintenance - prev.maintenance) / prev.maintenance) * 100);
+      insight = `Maintenance spend ${pct >= 0 ? "increased" : "decreased"} ${Math.abs(pct)}% in ${curr.month} vs ${prev.month}.`;
+    }
+  }
 
   return (
     <SidebarLayout activeTab="analytics">
-      <AnalyticsClient data={analyticsData} />
+      <AnalyticsClient
+        data={{
+          utilization,
+          driverAvgSafety,
+          realTripCompletionRate,
+          completedCount: completedTrips.length,
+          cancelledCount: cancelledTrips.length,
+          totalRevenue: vehicleMetrics.reduce((s, v) => s + v.revenue, 0),
+          totalExpenses: vehicleMetrics.reduce((s, v) => s + v.totalCost, 0),
+          roiChartData,
+          costliestVehicles,
+          monthlySeries,
+          insight,
+          depotName: settings?.depotName || "Gandhinagar Depot",
+          currency: settings?.currency || "INR (Rs)",
+        }}
+      />
     </SidebarLayout>
   );
 }

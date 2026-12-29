@@ -1,18 +1,31 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Inter, Space_Grotesk, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/components/ThemeContext";
 import { ToastProvider } from "@/components/Toast";
 import { cookies } from "next/headers";
+
+const spaceGrotesk = Space_Grotesk({
+  variable: "--font-space-grotesk",
+  subsets: ["latin"],
+  weight: ["500", "600", "700"],
+});
 
 const inter = Inter({
   variable: "--font-inter",
   subsets: ["latin"],
 });
 
+const jetbrainsMono = JetBrains_Mono({
+  variable: "--font-jetbrains-mono",
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+});
+
 export const metadata: Metadata = {
-  title: "TransitOps | Smart Transport Operations Platform",
-  description: "Smart Transport Operations Platform used by logistics companies to manage fleets, drivers, dispatch operations, maintenance, fuel costs, and analytics.",
+  title: "TransitOps — Command Center for Modern Transportation",
+  description:
+    "Intelligent fleet and logistics mission control for managing vehicles, drivers, trip dispatch, compliance, maintenance, fuel costs, and financial ROI.",
 };
 
 export default async function RootLayout({
@@ -26,13 +39,11 @@ export default async function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${theme} h-full antialiased`}
+      className={`${spaceGrotesk.variable} ${inter.variable} ${jetbrainsMono.variable} ${theme} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 transition-colors duration-200">
+      <body className="min-h-full flex flex-col bg-[var(--to-bg)] text-[var(--to-text)] transition-colors duration-200">
         <ThemeProvider initialTheme={theme}>
-          <ToastProvider>
-            {children}
-          </ToastProvider>
+          <ToastProvider>{children}</ToastProvider>
         </ThemeProvider>
       </body>
     </html>

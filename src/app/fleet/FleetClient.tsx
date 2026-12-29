@@ -1,53 +1,42 @@
 "use client";
 
-import React, { useState, useTransition, useEffect } from "react";
-import { createVehicle, updateVehicle, deleteVehicle, FleetActionState } from "@/features/fleet/actions";
-import { useToast } from "@/components/Toast";
+import React, { useEffect, useMemo, useState, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Plus,
-  Search,
-  SlidersHorizontal,
+  createVehicle,
+  deleteVehicle,
+  retireVehicle,
+  updateVehicle,
+} from "@/features/fleet/actions";
+import {
+  calculateTripEstimatedRevenue,
+  computeTripMatchedFuelEfficiency,
+  formatINR,
+} from "@/lib/domain";
+import { useToast } from "@/components/Toast";
+import { StatusBadge } from "@/components/StatusBadge";
+import { VehicleSilhouette } from "@/components/VehicleSilhouette";
+import {
+  AlertCircle,
+  Archive,
   ChevronLeft,
   ChevronRight,
   Edit2,
-  Trash2,
-  X,
-  Gauge,
-  DollarSign,
-  TrendingUp,
-  MapPin,
-  Calendar,
-  AlertCircle,
-  Clock,
-  Eye,
   Fuel,
+  Gauge,
+  LayoutGrid,
+  List,
+  Loader2,
+  MapPin,
+  Plus,
+  Route,
+  Search,
+  Trash2,
+  Wrench,
+  X,
 } from "lucide-react";
 
-interface FuelLog {
-  id: number;
-  liters: number;
-  cost: number;
-  date: Date;
-}
-
-interface MaintenanceLog {
-  id: number;
-  description: string;
-  cost: number;
-  startDate: Date;
-  status: string;
-}
-
-interface Trip {
-  id: number;
-  source: string;
-  destination: string;
-  cargoWeight: number;
-  plannedDistance: number;
-  status: string;
-}
-
-interface Vehicle {
+interface VehicleItem {
   id: number;
   registrationNumber: string;
   model: string;
@@ -57,892 +46,742 @@ interface Vehicle {
   acquisitionCost: number;
   status: string;
   region: string | null;
-  fuelLogs: FuelLog[];
-  maintenanceLogs: MaintenanceLog[];
-  trips: Trip[];
+  fuelLogs: { id: number; liters: number; cost: number; date: string }[];
+  maintenanceLogs: {
+    id: number;
+    description: string;
+    cost: number;
+    startDate: string;
+    endDate: string | null;
+    status: string;
+  }[];
+  trips: {
+    id: number;
+    source: string;
+    destination: string;
+    cargoWeight: number;
+    plannedDistance: number;
+    fuelConsumed: number | null;
+    status: string;
+  }[];
 }
 
-interface FleetSelectProps {
-  value: string;
-  options: { label: string; value: string }[];
-  onChange: (value: string) => void;
-}
-
-function FleetSelect({ value, options, onChange }: FleetSelectProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = React.useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedOption = options.find((o) => o.value === value) || options[0];
-
-  return (
-    <div className="relative min-w-[130px]" ref={containerRef}>
-      <button
-        type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center justify-between bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] text-slate-800 dark:text-zinc-200 text-xs rounded-xl h-10 px-3.5 font-bold w-full transition-all hover:bg-slate-100/70 dark:hover:bg-zinc-800/30 text-left cursor-pointer focus:outline-none focus:border-blue-500"
-      >
-        <span className="truncate">{selectedOption.label}</span>
-        <svg
-          className={`h-4 w-4 text-slate-400 dark:text-zinc-500 transition-transform duration-200 shrink-0 ml-1.5 ${isOpen ? "rotate-180" : ""}`}
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
-
-      {isOpen && (
-        <div className="absolute top-[44px] left-0 w-full bg-white dark:bg-[#111625] border border-slate-200 dark:border-zinc-800 rounded-xl shadow-xl z-50 py-1 overflow-hidden animate-slide-in">
-          {options.map((option) => {
-            const isSelected = option.value === value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => {
-                  onChange(option.value);
-                  setIsOpen(false);
-                }}
-                className={`w-full text-left px-3.5 py-2.5 text-xs transition-colors font-bold flex items-center justify-between cursor-pointer ${
-                  isSelected
-                    ? "bg-blue-600/10 text-blue-600 dark:text-blue-400"
-                    : "text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800/30 hover:text-slate-900 dark:hover:text-zinc-200"
-                }`}
-              >
-                <span className="truncate">{option.label}</span>
-                {isSelected && (
-                  <svg className="h-3.5 w-3.5 text-blue-500 shrink-0 ml-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
-                  </svg>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+function getVehicleStats(v: VehicleItem) {
+  const fuelCost = v.fuelLogs.reduce((s, f) => s + f.cost, 0);
+  const maintCost = v.maintenanceLogs.reduce((s, m) => s + m.cost, 0);
+  const completed = v.trips.filter((t) => t.status === "Completed");
+  const revenue = completed.reduce(
+    (s, t) => s + calculateTripEstimatedRevenue(t.cargoWeight, t.plannedDistance),
+    0
   );
+  const netProfit = revenue - (fuelCost + maintCost);
+  const roi = v.acquisitionCost > 0 ? (netProfit / v.acquisitionCost) * 100 : 0;
+  const eff = computeTripMatchedFuelEfficiency(completed);
+  return { fuelCost, maintCost, revenue, netProfit, roi, efficiency: eff.kmPerLiter, completedCount: completed.length };
 }
 
-export default function FleetClient({ initialVehicles }: { initialVehicles: Vehicle[] }) {
+export default function FleetClient({
+  initialVehicles,
+  canEdit,
+  canDelete,
+}: {
+  initialVehicles: VehicleItem[];
+  canEdit: boolean;
+  canDelete: boolean;
+}) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { showToast } = useToast();
   const [isPending, startTransition] = useTransition();
 
-  const [vehicles, setVehicles] = useState<Vehicle[]>(initialVehicles);
+  const [viewMode, setViewMode] = useState<"garage" | "table">("garage");
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 5;
+  const [page, setPage] = useState(1);
+  const pageSize = viewMode === "garage" ? 6 : 8;
 
-  // Drawer states
-  const [addOpen, setAddOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-
-  // Selected item states
-  const [selectedVehicle, setSelectedVehicle] = useState<Vehicle | null>(null);
-
-  // Form error states
+  const [selectedVehicle, setSelectedVehicle] = useState<VehicleItem | null>(null);
+  const [drawerMode, setDrawerMode] = useState<"none" | "detail" | "add" | "edit">("none");
+  const [retireTarget, setRetireTarget] = useState<VehicleItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<VehicleItem | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Filter vehicles
-  const filteredVehicles = vehicles.filter((v) => {
-    const matchesSearch =
-      v.registrationNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      v.model.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesType = typeFilter === "All" || v.type === typeFilter;
-    const matchesStatus = statusFilter === "All" || v.status === statusFilter;
-    return matchesSearch && matchesType && matchesStatus;
-  });
-
-  // Pagination
-  const totalPages = Math.ceil(filteredVehicles.length / itemsPerPage);
-  const paginatedVehicles = filteredVehicles.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  );
-
-  const handlePageChange = (page: number) => {
-    if (page >= 1 && page <= totalPages) {
-      setCurrentPage(page);
+  useEffect(() => {
+    if (searchParams.get("add") === "1" && canEdit) {
+      setFormError(null);
+      setDrawerMode("add");
     }
-  };
+  }, [searchParams, canEdit]);
 
-  // Submit Handler for Add
-  const handleAddSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return initialVehicles.filter((v) => {
+      const matchQ =
+        !q ||
+        v.registrationNumber.toLowerCase().includes(q) ||
+        v.model.toLowerCase().includes(q) ||
+        (v.region?.toLowerCase().includes(q) ?? false);
+      const matchT = typeFilter === "All" || v.type === typeFilter;
+      const matchS = statusFilter === "All" || v.status === statusFilter;
+      return matchQ && matchT && matchS;
+    });
+  }, [initialVehicles, searchQuery, typeFilter, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const summary = useMemo(() => ({
+    total: initialVehicles.length,
+    available: initialVehicles.filter((v) => v.status === "Available").length,
+    onTrip: initialVehicles.filter((v) => v.status === "On Trip").length,
+    inShop: initialVehicles.filter((v) => v.status === "In Shop").length,
+    retired: initialVehicles.filter((v) => v.status === "Retired").length,
+  }), [initialVehicles]);
+
+  const handleAddSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFormError(null);
-    const formData = new FormData(e.currentTarget);
-    
+    const fd = new FormData(e.currentTarget);
     startTransition(async () => {
-      const res = await createVehicle(null, formData);
+      const res = await createVehicle(null, fd);
       if (res.success) {
-        showToast("success", "Vehicle Added", `Successfully registered ${formData.get("registrationNumber")}.`);
-        setAddOpen(false);
-        // Refresh local state (simple full reload Simulation or state update)
-        window.location.reload();
+        showToast("success", "Vehicle Registered", `${fd.get("registrationNumber")} added to Digital Garage.`);
+        setDrawerMode("none");
+        router.refresh();
       } else {
-        setFormError(res.error || "An error occurred.");
+        setFormError(res.error || "Unable to register vehicle.");
       }
     });
   };
 
-  // Submit Handler for Edit
-  const handleEditSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleEditSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedVehicle) return;
     setFormError(null);
-    const formData = new FormData(e.currentTarget);
-
+    const fd = new FormData(e.currentTarget);
     startTransition(async () => {
-      const res = await updateVehicle(selectedVehicle.id, formData);
+      const res = await updateVehicle(selectedVehicle.id, fd);
       if (res.success) {
-        showToast("success", "Vehicle Updated", `Successfully modified details for ${selectedVehicle.registrationNumber}.`);
-        setEditOpen(false);
-        window.location.reload();
+        showToast("success", "Vehicle Updated", `${selectedVehicle.registrationNumber} saved.`);
+        setDrawerMode("none");
+        router.refresh();
       } else {
-        setFormError(res.error || "An error occurred.");
+        setFormError(res.error || "Unable to update vehicle.");
       }
     });
   };
 
-  // Submit Handler for Delete
-  const handleDeleteConfirm = async () => {
-    if (!selectedVehicle) return;
+  const handleRetire = () => {
+    if (!retireTarget) return;
     startTransition(async () => {
-      const res = await deleteVehicle(selectedVehicle.id);
+      const res = await retireVehicle(retireTarget.id);
       if (res.success) {
-        showToast("success", "Vehicle Deleted", `Successfully removed vehicle ${selectedVehicle.registrationNumber}.`);
-        setDeleteOpen(false);
-        window.location.reload();
+        showToast("info", "Vehicle Retired", `${retireTarget.registrationNumber} archived with history intact.`);
+        setRetireTarget(null);
+        setDrawerMode("none");
+        router.refresh();
       } else {
-        showToast("error", "Delete Failed", res.error || "Could not delete vehicle.");
+        showToast("error", "Cannot Retire", res.error || "Error retiring vehicle.");
       }
     });
   };
 
-  // Calculate Metrics helper
-  const calculateVehicleMetrics = (vehicle: Vehicle) => {
-    const totalFuelCost = vehicle.fuelLogs.reduce((sum, log) => sum + log.cost, 0);
-    const totalLiters = vehicle.fuelLogs.reduce((sum, log) => sum + log.liters, 0);
-    const totalMaintenanceCost = vehicle.maintenanceLogs.reduce((sum, log) => sum + log.cost, 0);
-
-    // Calculate revenue using cargoWeight * 1.5 + plannedDistance * 12 for completed trips
-    const completedTrips = vehicle.trips.filter((t) => t.status === "Completed");
-    const totalRevenue = completedTrips.reduce(
-      (sum, trip) => sum + (trip.cargoWeight * 1.5 + trip.plannedDistance * 12),
-      0
-    );
-
-    // ROI
-    const netProfit = totalRevenue - (totalFuelCost + totalMaintenanceCost);
-    const roi = vehicle.acquisitionCost > 0 ? (netProfit / vehicle.acquisitionCost) * 100 : 0;
-
-    // Fuel Efficiency (Odometer / Fuel Consumed) - we'll simulate based on completed trips if available
-    const totalTripsDistance = completedTrips.reduce((sum, t) => sum + t.plannedDistance, 0);
-    const fuelEfficiency = totalLiters > 0 ? (totalTripsDistance / totalLiters).toFixed(2) : "—";
-
-    return {
-      totalFuelCost,
-      totalLiters,
-      totalMaintenanceCost,
-      totalRevenue,
-      netProfit,
-      roi: roi.toFixed(1),
-      fuelEfficiency,
-      completedTripsCount: completedTrips.length,
-      allTripsCount: vehicle.trips.length,
-    };
+  const handleDelete = () => {
+    if (!deleteTarget) return;
+    startTransition(async () => {
+      const res = await deleteVehicle(deleteTarget.id);
+      if (res.success) {
+        showToast("success", "Vehicle Deleted", `${deleteTarget.registrationNumber} removed.`);
+        setDeleteTarget(null);
+        setDrawerMode("none");
+        router.refresh();
+      } else {
+        showToast("error", "Delete Blocked", res.error || "Historical records exist.");
+        setDeleteTarget(null);
+      }
+    });
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "Available":
-        return "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20";
-      case "On Trip":
-        return "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20";
-      case "In Shop":
-        return "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20";
-      case "Retired":
-        return "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20";
-      default:
-        return "bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20";
-    }
-  };
+  const inputClass =
+    "w-full h-9.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-xs text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]";
 
   return (
-    <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-6">
-      {/* Title Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-black text-slate-900 dark:text-zinc-50 tracking-tight">Fleet Registry</h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">Manage and audit company vehicles and operational ROI</p>
-        </div>
-        <button
-          onClick={() => {
-            setFormError(null);
-            setAddOpen(true);
-          }}
-          className="self-start h-10 px-4 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all duration-200 shadow-md shadow-blue-600/10 flex items-center gap-2 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Add Vehicle
-        </button>
-      </div>
-
-      {/* Filters Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl shadow-sm transition-colors">
-        <div className="relative flex-1 max-w-md">
-          <span className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
-            <Search className="h-4 w-4 text-slate-400" />
-          </span>
-          <input
-            type="text"
-            placeholder="Search by registration number or model..."
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setCurrentPage(1);
-            }}
-            className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl pl-9 pr-4 text-xs text-slate-800 dark:text-zinc-200 placeholder-slate-400 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-          />
-        </div>
-
-        <div className="flex items-center gap-3">
-          {/* Type Filter */}
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
-            <FleetSelect
-              value={typeFilter}
-              options={[
-                { label: "All Types", value: "All" },
-                { label: "Vans", value: "Van" },
-                { label: "Trucks", value: "Truck" },
-                { label: "Mini Trucks", value: "Mini" },
-              ]}
-              onChange={(val) => {
-                setTypeFilter(val);
-                setCurrentPage(1);
-              }}
-            />
-          </div>
-
-          {/* Status Filter */}
-          <FleetSelect
-            value={statusFilter}
-            options={[
-              { label: "All Status", value: "All" },
-              { label: "Available", value: "Available" },
-              { label: "On Trip", value: "On Trip" },
-              { label: "In Shop", value: "In Shop" },
-              { label: "Retired", value: "Retired" },
-            ]}
-            onChange={(val) => {
-              setStatusFilter(val);
-              setCurrentPage(1);
-            }}
-          />
-        </div>
-      </div>
-
-      {/* Data Table */}
-      <div className="bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl overflow-hidden shadow-sm transition-colors">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-900/40 border-b border-slate-200 dark:border-[#1E293B]">
-              <tr>
-                <th className="py-4 px-6">Reg Number</th>
-                <th className="py-4 px-6">Model</th>
-                <th className="py-4 px-6">Type</th>
-                <th className="py-4 px-6">Max Capacity</th>
-                <th className="py-4 px-6">Odometer</th>
-                <th className="py-4 px-6">Acquisition Cost</th>
-                <th className="py-4 px-6">Status</th>
-                <th className="py-4 px-6 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-              {paginatedVehicles.map((vehicle) => (
-                <tr
-                  key={vehicle.id}
-                  onClick={() => {
-                    setSelectedVehicle(vehicle);
-                    setDetailOpen(true);
-                  }}
-                  className="hover:bg-slate-50/50 dark:hover:bg-zinc-800/20 transition duration-150 group cursor-pointer"
-                >
-                  <td className="py-4 px-6 font-mono font-bold text-slate-900 dark:text-zinc-200 group-hover:text-blue-500 transition-colors">
-                    {vehicle.registrationNumber}
-                  </td>
-                  <td className="py-4 px-6 font-bold text-slate-700 dark:text-zinc-300">
-                    {vehicle.model}
-                  </td>
-                  <td className="py-4 px-6 font-semibold text-slate-500 dark:text-zinc-400">
-                    {vehicle.type}
-                  </td>
-                  <td className="py-4 px-6 font-semibold text-slate-500 dark:text-zinc-400">
-                    {vehicle.maxCapacity.toLocaleString()} kg
-                  </td>
-                  <td className="py-4 px-6 font-mono font-bold text-slate-600 dark:text-zinc-300">
-                    {vehicle.odometer.toLocaleString()} km
-                  </td>
-                  <td className="py-4 px-6 font-mono font-bold text-slate-700 dark:text-zinc-300">
-                    ₹{vehicle.acquisitionCost.toLocaleString()}
-                  </td>
-                  <td className="py-4 px-6" onClick={(e) => e.stopPropagation()}>
-                    <span className={`text-[9px] px-2.5 py-0.5 rounded-full font-extrabold uppercase tracking-wide border ${getStatusBadge(vehicle.status)}`}>
-                      {vehicle.status}
-                    </span>
-                  </td>
-                  <td className="py-4 px-6 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      onClick={() => {
-                        setSelectedVehicle(vehicle);
-                        setFormError(null);
-                        setEditOpen(true);
-                      }}
-                      className="p-1.5 rounded-lg bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors"
-                      title="Edit Vehicle"
-                    >
-                      <Edit2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setSelectedVehicle(vehicle);
-                        setDeleteOpen(true);
-                      }}
-                      className="p-1.5 rounded-lg bg-rose-50/50 hover:bg-rose-100 dark:bg-rose-500/5 dark:hover:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 text-rose-500 hover:text-rose-600 transition-colors"
-                      title="Delete Vehicle"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {paginatedVehicles.length === 0 && (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400 dark:text-zinc-500">
-                    No vehicles found matching search criteria.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination Bar */}
-        {totalPages > 1 && (
-          <div className="p-4 border-t border-slate-200 dark:border-[#1E293B] flex items-center justify-between bg-slate-50/50 dark:bg-zinc-900/10">
-            <span className="text-[10px] font-bold text-slate-400 dark:text-zinc-500 uppercase tracking-wide">
-              Showing page {currentPage} of {totalPages} ({filteredVehicles.length} total vehicles)
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                disabled={currentPage === 1}
-                onClick={() => handlePageChange(currentPage - 1)}
-                className="h-8 w-8 rounded-lg border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-500 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-zinc-800"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <button
-                disabled={currentPage === totalPages}
-                onClick={() => handlePageChange(currentPage + 1)}
-                className="h-8 w-8 rounded-lg border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-500 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-zinc-800"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
+    <div className="p-4 md:p-6 max-w-[1440px] mx-auto space-y-4">
+      {/* Header & Summary Strip */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          {[
+            { label: "Total Assets", value: summary.total, color: "var(--to-text)" },
+            { label: "Available", value: summary.available, color: "var(--to-accent-text)" },
+            { label: "On Trip", value: summary.onTrip, color: "var(--to-cyan)" },
+            { label: "In Shop", value: summary.inShop, color: "var(--to-amber)" },
+            { label: "Retired", value: summary.retired, color: "var(--to-red)" },
+          ].map((s) => (
+            <div key={s.label} className="flex items-baseline gap-1.5">
+              <span className="font-display text-xl font-bold tabular-nums" style={{ color: s.color }}>
+                {s.value}
+              </span>
+              <span className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">
+                {s.label}
+              </span>
             </div>
-          </div>
+          ))}
+        </div>
+
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => {
+              setFormError(null);
+              setSelectedVehicle(null);
+              setDrawerMode("add");
+            }}
+            className="btn-lime h-9.5 px-4 rounded-[5px] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer self-start"
+          >
+            <Plus className="h-4 w-4" /> Register Vehicle
+          </button>
         )}
       </div>
 
-      {/* DETAIL INSPECTION PANEL SLIDE-OVER */}
-      {detailOpen && selectedVehicle && (() => {
-        const metrics = calculateVehicleMetrics(selectedVehicle);
-        return (
-          <div className="fixed inset-0 z-50 flex justify-end">
-            <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setDetailOpen(false)}></div>
-            <div className="relative w-full max-w-md bg-white dark:bg-[#0B0F19] border-l border-slate-200 dark:border-[#1E293B] shadow-2xl h-full overflow-y-auto flex flex-col justify-between animate-slide-in">
-              <div>
-                {/* Header */}
-                <div className="p-6 border-b border-slate-200 dark:border-[#1E293B] flex justify-between items-center bg-slate-50/50 dark:bg-zinc-950/20">
-                  <div>
-                    <span className="text-[9px] font-mono font-bold bg-blue-600/10 text-blue-500 border border-blue-500/20 px-2 py-0.5 rounded">
-                      {selectedVehicle.type}
-                    </span>
-                    <h3 className="text-lg font-black text-slate-900 dark:text-zinc-50 mt-1.5">{selectedVehicle.registrationNumber}</h3>
-                    <p className="text-xs text-slate-400">{selectedVehicle.model}</p>
-                  </div>
-                  <button onClick={() => setDetailOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400">
-                    <X className="h-5 w-5" />
-                  </button>
-                </div>
+      {/* Controls Toolbar */}
+      <div className="panel rounded-[6px] p-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="relative flex-1 min-w-[220px] max-w-sm">
+          <Search className="h-3.5 w-3.5 text-[var(--to-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="Search registration, model, region…"
+            className="w-full h-8.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] pl-8.5 pr-3 text-xs text-[var(--to-text)] placeholder-[var(--to-text-subtle)] focus:outline-none focus:border-[var(--to-accent-text)]"
+          />
+        </div>
 
-                {/* Body Content */}
-                <div className="p-6 space-y-6">
-                  {/* Status Grid */}
-                  <div className="grid grid-cols-2 gap-4 p-4 bg-slate-50 dark:bg-zinc-900/40 border border-slate-100 dark:border-zinc-800/80 rounded-xl">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={typeFilter}
+            onChange={(e) => {
+              setTypeFilter(e.target.value);
+              setPage(1);
+            }}
+            className="h-8.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-2.5 text-xs text-[var(--to-text)]"
+          >
+            <option value="All">All Types</option>
+            <option value="Truck">Heavy Truck</option>
+            <option value="Mini">Mini Truck</option>
+            <option value="Van">Cargo Van</option>
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="h-8.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-2.5 text-xs text-[var(--to-text)]"
+          >
+            <option value="All">All Statuses</option>
+            <option value="Available">Available</option>
+            <option value="On Trip">On Trip</option>
+            <option value="In Shop">In Shop</option>
+            <option value="Retired">Retired</option>
+          </select>
+
+          {/* View Mode Toggle */}
+          <div className="flex items-center p-0.5 rounded-[5px] bg-[var(--to-bg)] border border-[var(--to-border)]">
+            <button
+              type="button"
+              onClick={() => { setViewMode("garage"); setPage(1); }}
+              className={`h-7.5 px-2.5 rounded-[3px] text-[11px] font-mono-tech uppercase inline-flex items-center gap-1 cursor-pointer ${
+                viewMode === "garage"
+                  ? "bg-[var(--to-accent-fill)] text-[var(--to-accent-ink)] font-bold"
+                  : "text-[var(--to-text-muted)] hover:text-[var(--to-text)]"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" /> Garage
+            </button>
+            <button
+              type="button"
+              onClick={() => { setViewMode("table"); setPage(1); }}
+              className={`h-7.5 px-2.5 rounded-[3px] text-[11px] font-mono-tech uppercase inline-flex items-center gap-1 cursor-pointer ${
+                viewMode === "table"
+                  ? "bg-[var(--to-accent-fill)] text-[var(--to-accent-ink)] font-bold"
+                  : "text-[var(--to-text-muted)] hover:text-[var(--to-text)]"
+              }`}
+            >
+              <List className="h-3.5 w-3.5" /> Table
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* GARAGE VISUAL VIEW */}
+      {viewMode === "garage" ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {paginated.map((v) => {
+            const st = getVehicleStats(v);
+            return (
+              <div
+                key={v.id}
+                onClick={() => {
+                  setSelectedVehicle(v);
+                  setDrawerMode("detail");
+                }}
+                className="panel rounded-[8px] overflow-hidden cursor-pointer hover:border-[var(--to-accent-border)] transition-all group flex flex-col justify-between"
+              >
+                <div>
+                  <div className="px-4 py-3 border-b border-[var(--to-border)] flex items-center justify-between gap-2 bg-[var(--to-surface-elevated)]/60">
                     <div>
-                      <p className="text-[10px] font-black uppercase text-slate-400 dark:text-zinc-500 tracking-wider">Status</p>
-                      <span className={`inline-block text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wide border mt-1.5 ${getStatusBadge(selectedVehicle.status)}`}>
-                        {selectedVehicle.status}
+                      <span className="font-mono-tech text-sm font-bold text-[var(--to-text)] group-hover:text-[var(--to-accent-text)] transition-colors">
+                        {v.registrationNumber}
                       </span>
-                    </div>
-                    <div>
-                      <p className="text-[10px] font-black uppercase text-slate-400 dark:text-zinc-500 tracking-wider">Region</p>
-                      <p className="text-xs font-bold text-slate-700 dark:text-zinc-200 mt-1 flex items-center gap-1.5">
-                        <MapPin className="h-3.5 w-3.5 text-blue-500" />
-                        {selectedVehicle.region || "West"}
+                      <p className="text-[11px] text-[var(--to-text-muted)]">
+                        {v.model} · {v.type}
                       </p>
                     </div>
+                    <StatusBadge status={v.status} />
                   </div>
 
-                  {/* Financial Metrics */}
-                  <div className="space-y-3">
-                    <h4 className="text-[10px] font-black text-slate-400 dark:text-zinc-500 uppercase tracking-wider">Operational Metrics</h4>
-                    <div className="grid grid-cols-2 gap-4">
-                      {/* Odometer */}
-                      <div className="p-4 bg-slate-50/50 dark:bg-zinc-950/20 border border-slate-100 dark:border-zinc-900 rounded-xl">
-                        <Gauge className="h-4 w-4 text-blue-500" />
-                        <p className="text-[9px] font-semibold text-slate-400 mt-2">Odometer</p>
-                        <p className="text-sm font-black text-slate-900 dark:text-zinc-200 mt-0.5 font-mono">{selectedVehicle.odometer.toLocaleString()} km</p>
-                      </div>
-
-                      {/* ROI */}
-                      <div className="p-4 bg-slate-50/50 dark:bg-zinc-950/20 border border-slate-100 dark:border-zinc-900 rounded-xl">
-                        <TrendingUp className="h-4 w-4 text-teal-500" />
-                        <p className="text-[9px] font-semibold text-slate-400 mt-2">Calculated ROI</p>
-                        <p className="text-sm font-black text-teal-500 mt-0.5 font-mono">{metrics.roi}%</p>
-                      </div>
-
-                      {/* Fuel Efficiency */}
-                      <div className="p-4 bg-slate-50/50 dark:bg-zinc-950/20 border border-slate-100 dark:border-zinc-900 rounded-xl">
-                        <Fuel className="h-4 w-4 text-purple-500" />
-                        <p className="text-[9px] font-semibold text-slate-400 mt-2">Avg Efficiency</p>
-                        <p className="text-sm font-black text-slate-900 dark:text-zinc-200 mt-0.5 font-mono">{metrics.fuelEfficiency} km/L</p>
-                      </div>
-
-                      {/* Total Trips */}
-                      <div className="p-4 bg-slate-50/50 dark:bg-zinc-950/20 border border-slate-100 dark:border-zinc-900 rounded-xl">
-                        <Clock className="h-4 w-4 text-slate-500" />
-                        <p className="text-[9px] font-semibold text-slate-400 mt-2">Total Trips</p>
-                        <p className="text-sm font-black text-slate-900 dark:text-zinc-200 mt-0.5 font-mono">{metrics.allTripsCount}</p>
-                      </div>
-                    </div>
+                  {/* Distinct Vehicle Silhouette Bay */}
+                  <div className="px-5 py-4 bg-[var(--to-bg-subtle)] bg-topo-dots flex items-center justify-center border-b border-[var(--to-border)]">
+                    <VehicleSilhouette type={v.type} status={v.status} className="w-full max-w-[230px] h-18" />
                   </div>
+                </div>
 
-                  {/* Financial Breakdown */}
-                  <div className="space-y-2">
-                    <h4 className="text-[10px] font-black text-slate-400 dark:text-zinc-500 uppercase tracking-wider">Cost vs Revenue Audit</h4>
-                    <div className="divide-y divide-slate-100 dark:divide-zinc-800 text-xs font-semibold text-slate-600 dark:text-zinc-400 space-y-2.5">
-                      <div className="flex justify-between pt-2">
-                        <span>Acquisition Cost</span>
-                        <span className="font-mono text-slate-800 dark:text-zinc-200">₹{selectedVehicle.acquisitionCost.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between pt-2">
-                        <span>Total Revenue Generated</span>
-                        <span className="font-mono text-emerald-500 font-bold">₹{metrics.totalRevenue.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between pt-2">
-                        <span>Total Maintenance Service Costs</span>
-                        <span className="font-mono text-rose-500">₹{metrics.totalMaintenanceCost.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between pt-2">
-                        <span>Total Fuel Costs</span>
-                        <span className="font-mono text-rose-500">₹{metrics.totalFuelCost.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between pt-2 border-t border-dashed border-slate-200 dark:border-zinc-800 font-bold text-slate-900 dark:text-zinc-200">
-                        <span>Net Profitability</span>
-                        <span className={`font-mono ${metrics.netProfit >= 0 ? "text-emerald-500" : "text-rose-500"}`}>
-                          ₹{metrics.netProfit.toLocaleString()}
-                        </span>
-                      </div>
-                    </div>
+                {/* Spec Readouts */}
+                <div className="p-4 grid grid-cols-3 gap-2 font-mono-tech text-[11px]">
+                  <div>
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-subtle)]">Payload</p>
+                    <p className="font-bold text-[var(--to-text)] tabular-nums mt-0.5">
+                      {v.maxCapacity.toLocaleString("en-IN")} kg
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-subtle)]">Odometer</p>
+                    <p className="font-bold text-[var(--to-text)] tabular-nums mt-0.5">
+                      {v.odometer.toLocaleString("en-IN")} km
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-subtle)]">ROI</p>
+                    <p
+                      className="font-bold tabular-nums mt-0.5"
+                      style={{ color: st.roi >= 0 ? "var(--to-accent-text)" : "var(--to-red)" }}
+                    >
+                      {st.roi.toFixed(1)}%
+                    </p>
+                  </div>
+                  <div className="col-span-3 pt-2 border-t border-[var(--to-border)] flex items-center justify-between text-[10.5px] text-[var(--to-text-muted)]">
+                    <span className="flex items-center gap-1">
+                      <MapPin className="h-3 w-3" /> {v.region || "Unassigned"}
+                    </span>
+                    <span>
+                      Eff: {st.efficiency !== null ? `${st.efficiency} km/L` : "N/A"} · Maint {formatINR(st.maintCost)}
+                    </span>
                   </div>
                 </div>
               </div>
-              <div className="p-6 border-t border-slate-200 dark:border-[#1E293B] bg-slate-50/50 dark:bg-zinc-950/20 flex gap-3">
-                <button
-                  onClick={() => {
-                    setDetailOpen(false);
-                    setEditOpen(true);
-                  }}
-                  className="flex-1 h-10 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
-                >
-                  Edit Vehicle
-                </button>
-                <button
-                  onClick={() => {
-                    setDetailOpen(false);
-                    setDeleteOpen(true);
-                  }}
-                  className="flex-1 h-10 bg-rose-500/10 border border-rose-500/20 rounded-xl text-xs font-bold text-rose-500 hover:bg-rose-500/15 transition-colors"
-                >
-                  Delete
+            );
+          })}
+          {paginated.length === 0 && (
+            <div className="col-span-full panel rounded-[8px] py-12 text-center text-xs text-[var(--to-text-muted)]">
+              No vehicles match your search criteria.
+            </div>
+          )}
+        </div>
+      ) : (
+        /* COMPACT OPERATIONAL TABLE */
+        <div className="panel rounded-[8px] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[var(--to-bg-subtle)] border-b border-[var(--to-border)] font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--to-text-muted)]">
+                <tr>
+                  <th className="py-3 px-4">Registration</th>
+                  <th className="py-3 px-4">Model / Type</th>
+                  <th className="py-3 px-4">Region</th>
+                  <th className="py-3 px-4">Payload</th>
+                  <th className="py-3 px-4">Odometer</th>
+                  <th className="py-3 px-4">Acq. Cost</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--to-border)]">
+                {paginated.map((v) => (
+                  <tr
+                    key={v.id}
+                    onClick={() => { setSelectedVehicle(v); setDrawerMode("detail"); }}
+                    className="hover:bg-[var(--to-surface-hover)] transition-colors cursor-pointer"
+                  >
+                    <td className="py-3 px-4 font-mono-tech font-bold text-[var(--to-text)]">
+                      {v.registrationNumber}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span className="font-semibold text-[var(--to-text)]">{v.model}</span>
+                      <span className="ml-2 font-mono-tech text-[10px] text-[var(--to-text-muted)]">{v.type}</span>
+                    </td>
+                    <td className="py-3 px-4 text-[var(--to-text-muted)]">{v.region || "—"}</td>
+                    <td className="py-3 px-4 font-mono-tech tabular-nums">{v.maxCapacity.toLocaleString("en-IN")} kg</td>
+                    <td className="py-3 px-4 font-mono-tech tabular-nums">{v.odometer.toLocaleString("en-IN")} km</td>
+                    <td className="py-3 px-4 font-mono-tech tabular-nums">{formatINR(v.acquisitionCost)}</td>
+                    <td className="py-3 px-4"><StatusBadge status={v.status} /></td>
+                    <td className="py-3 px-4 text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => { setSelectedVehicle(v); setFormError(null); setDrawerMode("edit"); }}
+                          className="p-1.5 rounded-[4px] border border-[var(--to-border)] text-[var(--to-text-muted)] hover:text-[var(--to-accent-text)] cursor-pointer"
+                          title="Edit"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {canEdit && v.status !== "Retired" && (
+                        <button
+                          type="button"
+                          onClick={() => setRetireTarget(v)}
+                          className="p-1.5 rounded-[4px] border border-[var(--to-border)] text-[var(--to-text-muted)] hover:text-[var(--to-amber)] cursor-pointer"
+                          title="Retire Vehicle"
+                        >
+                          <Archive className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Pagination */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between pt-1">
+          <span className="font-mono-tech text-[11px] text-[var(--to-text-muted)]">
+            Page {safePage} of {totalPages} · {filtered.length} vehicles
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage === 1}
+              onClick={() => setPage((p) => p - 1)}
+              className="panel h-8 w-8 rounded-[4px] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={safePage === totalPages}
+              onClick={() => setPage((p) => p + 1)}
+              className="panel h-8 w-8 rounded-[4px] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* DETAIL SLIDE-OVER DRAWER */}
+      {drawerMode === "detail" && selectedVehicle && (() => {
+        const st = getVehicleStats(selectedVehicle);
+        return (
+          <div className="fixed inset-0 z-50 flex justify-end bg-[#080D11]/70 backdrop-blur-xs">
+            <div className="absolute inset-0" onClick={() => setDrawerMode("none")} />
+            <div className="relative w-full max-w-lg bg-[var(--to-surface)] border-l border-[var(--to-border-strong)] h-full flex flex-col animate-drawer-in">
+              <div className="px-5 py-4 border-b border-[var(--to-border)] flex items-center justify-between bg-[var(--to-surface-elevated)]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-tech text-base font-bold text-[var(--to-text)]">
+                      {selectedVehicle.registrationNumber}
+                    </span>
+                    <StatusBadge status={selectedVehicle.status} />
+                  </div>
+                  <p className="text-xs text-[var(--to-text-muted)] mt-0.5">
+                    {selectedVehicle.model} · {selectedVehicle.type} · {selectedVehicle.region || "Unassigned"}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setDrawerMode("none")} className="p-1 text-[var(--to-text-muted)] cursor-pointer">
+                  <X className="h-5 w-5" />
                 </button>
               </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                <div className="panel-elevated rounded-[6px] p-4 bg-topo-dots">
+                  <VehicleSilhouette type={selectedVehicle.type} status={selectedVehicle.status} className="w-full h-22" />
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono-tech">
+                  <div className="panel-elevated rounded-[5px] p-3">
+                    <Gauge className="h-3.5 w-3.5 text-[var(--to-cyan)]" />
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-muted)] mt-1.5">Odometer</p>
+                    <p className="text-xs font-bold text-[var(--to-text)]">{selectedVehicle.odometer.toLocaleString("en-IN")} km</p>
+                  </div>
+                  <div className="panel-elevated rounded-[5px] p-3">
+                    <Fuel className="h-3.5 w-3.5 text-[var(--to-accent-text)]" />
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-muted)] mt-1.5">Efficiency*</p>
+                    <p className="text-xs font-bold text-[var(--to-text)]">{st.efficiency !== null ? `${st.efficiency} km/L` : "N/A"}</p>
+                  </div>
+                  <div className="panel-elevated rounded-[5px] p-3">
+                    <Route className="h-3.5 w-3.5 text-[var(--to-emerald)]" />
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-muted)] mt-1.5">Trips</p>
+                    <p className="text-xs font-bold text-[var(--to-text)]">{selectedVehicle.trips.length} ({st.completedCount} done)</p>
+                  </div>
+                  <div className="panel-elevated rounded-[5px] p-3">
+                    <Wrench className="h-3.5 w-3.5 text-[var(--to-amber)]" />
+                    <p className="text-[9.5px] uppercase text-[var(--to-text-muted)] mt-1.5">ROI (Est.)</p>
+                    <p className="text-xs font-bold" style={{ color: st.roi >= 0 ? "var(--to-accent-text)" : "var(--to-red)" }}>
+                      {st.roi.toFixed(1)}%
+                    </p>
+                  </div>
+                </div>
+
+                {/* Financial Ledger */}
+                <div className="panel-elevated rounded-[6px] p-4 space-y-2 text-xs">
+                  <p className="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--to-text-muted)]">
+                    Financial Summary
+                  </p>
+                  <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
+                    <span className="text-[var(--to-text-muted)]">Acquisition Cost</span>
+                    <span className="font-mono-tech font-semibold">{formatINR(selectedVehicle.acquisitionCost)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
+                    <span className="text-[var(--to-text-muted)]">Estimated Trip Revenue</span>
+                    <span className="font-mono-tech font-semibold text-[var(--to-accent-text)]">{formatINR(st.revenue)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
+                    <span className="text-[var(--to-text-muted)]">Total Fuel Receipts ({selectedVehicle.fuelLogs.length})</span>
+                    <span className="font-mono-tech text-[var(--to-red)]">-{formatINR(st.fuelCost)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
+                    <span className="text-[var(--to-text-muted)]">Total Maintenance ({selectedVehicle.maintenanceLogs.length})</span>
+                    <span className="font-mono-tech text-[var(--to-amber)]">-{formatINR(st.maintCost)}</span>
+                  </div>
+                  <div className="flex justify-between pt-1.5 font-semibold">
+                    <span>Net Operating Return</span>
+                    <span className="font-mono-tech" style={{ color: st.netProfit >= 0 ? "var(--to-accent-text)" : "var(--to-red)" }}>
+                      {formatINR(st.netProfit)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Trip History */}
+                <div className="space-y-2">
+                  <p className="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--to-text-muted)]">
+                    Recent Trips ({selectedVehicle.trips.length})
+                  </p>
+                  {selectedVehicle.trips.length === 0 ? (
+                    <p className="text-xs text-[var(--to-text-subtle)]">No recorded trips.</p>
+                  ) : (
+                    <div className="divide-y divide-[var(--to-border)] border border-[var(--to-border)] rounded-[6px] overflow-hidden">
+                      {selectedVehicle.trips.slice(0, 5).map((t) => (
+                        <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-[var(--to-surface-elevated)]">
+                          <div className="min-w-0">
+                            <span className="font-mono-tech font-bold text-[var(--to-text)] mr-2">TR{String(t.id).padStart(3, "0")}</span>
+                            <span className="text-[var(--to-text-muted)] truncate">{t.source} → {t.destination}</span>
+                          </div>
+                          <StatusBadge status={t.status} normalizeTrip />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Maintenance History */}
+                <div className="space-y-2">
+                  <p className="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--to-text-muted)]">
+                    Workshop History ({selectedVehicle.maintenanceLogs.length})
+                  </p>
+                  {selectedVehicle.maintenanceLogs.length === 0 ? (
+                    <p className="text-xs text-[var(--to-text-subtle)]">No maintenance tickets logged.</p>
+                  ) : (
+                    <div className="divide-y divide-[var(--to-border)] border border-[var(--to-border)] rounded-[6px] overflow-hidden">
+                      {selectedVehicle.maintenanceLogs.slice(0, 4).map((m) => (
+                        <div key={m.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-[var(--to-surface-elevated)]">
+                          <div className="min-w-0">
+                            <p className="font-medium text-[var(--to-text)] truncate">{m.description}</p>
+                            <p className="font-mono-tech text-[10px] text-[var(--to-text-muted)]">{formatINR(m.cost)}</p>
+                          </div>
+                          <StatusBadge status={m.status} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <p className="text-[10px] font-mono-tech text-[var(--to-text-subtle)]">
+                  *Efficiency calculated strictly from completed trips with matched fuelConsumed values.
+                </p>
+              </div>
+
+              {canEdit && (
+                <div className="px-5 py-3.5 border-t border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setFormError(null); setDrawerMode("edit"); }}
+                    className="btn-lime flex-1 h-9 rounded-[5px] text-xs font-display font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" /> Edit Specs
+                  </button>
+                  {selectedVehicle.status !== "Retired" && (
+                    <button
+                      type="button"
+                      onClick={() => setRetireTarget(selectedVehicle)}
+                      className="h-9 px-3 rounded-[5px] border border-[var(--to-amber)]/40 text-[var(--to-amber)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Archive className="h-3.5 w-3.5" /> Retire
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(selectedVehicle)}
+                      className="h-9 px-3 rounded-[5px] border border-[var(--to-red)]/35 text-[var(--to-red)] text-xs inline-flex items-center gap-1 cursor-pointer"
+                      title="Delete (only allowed if no history)"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         );
       })()}
 
-      {/* ADD VEHICLE SLIDE-OUT DRAWER */}
-      {addOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setAddOpen(false)}></div>
-          <div className="relative w-full max-w-md bg-white dark:bg-[#0B0F19] border-l border-slate-200 dark:border-[#1E293B] shadow-2xl h-full flex flex-col justify-between animate-slide-in">
-            <form onSubmit={handleAddSubmit} className="h-full flex flex-col justify-between">
+      {/* ADD / EDIT VEHICLE DRAWER */}
+      {(drawerMode === "add" || (drawerMode === "edit" && selectedVehicle)) && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-[#080D11]/70 backdrop-blur-xs">
+          <div className="absolute inset-0" onClick={() => setDrawerMode("none")} />
+          <form
+            onSubmit={drawerMode === "add" ? handleAddSubmit : handleEditSubmit}
+            className="relative w-full max-w-md bg-[var(--to-surface)] border-l border-[var(--to-border-strong)] h-full flex flex-col animate-drawer-in"
+          >
+            <div className="px-5 py-4 border-b border-[var(--to-border)] flex items-center justify-between bg-[var(--to-surface-elevated)]">
               <div>
-                <div className="p-6 border-b border-slate-200 dark:border-[#1E293B] flex justify-between items-center bg-slate-50/50 dark:bg-zinc-950/20">
-                  <div>
-                    <h3 className="text-base font-black text-slate-900 dark:text-zinc-50">Register New Vehicle</h3>
-                    <p className="text-xs text-slate-400">Add an operational vehicle to the fleet registry</p>
-                  </div>
-                  <button type="button" onClick={() => setAddOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400">
-                    <X className="h-5 w-5" />
-                  </button>
-                </div>
+                <p className="font-mono-tech text-[10px] uppercase text-[var(--to-accent-text)]">
+                  {drawerMode === "add" ? "New Asset Entry" : `Edit ${selectedVehicle?.registrationNumber}`}
+                </p>
+                <h3 className="font-display text-sm font-bold text-[var(--to-text)]">
+                  {drawerMode === "add" ? "Register Fleet Vehicle" : "Update Vehicle Specification"}
+                </h3>
+              </div>
+              <button type="button" onClick={() => setDrawerMode("none")} className="p-1 text-[var(--to-text-muted)] cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
-                <div className="p-6 space-y-4 max-h-[calc(100vh-180px)] overflow-y-auto">
-                  {formError && (
-                    <div className="p-3.5 bg-rose-50 dark:bg-rose-500/5 border border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400 rounded-xl text-xs font-semibold flex items-center gap-2">
-                      <AlertCircle className="h-4.5 w-4.5" />
-                      {formError}
-                    </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {formError && (
+                <div className="p-3 rounded-[5px] bg-[var(--to-red-soft)] border border-[var(--to-red)]/35 text-xs text-[var(--to-red)] flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Registration Number</label>
+                <input name="registrationNumber" required defaultValue={selectedVehicle?.registrationNumber || ""} placeholder="GJ01AB1234" className={`${inputClass} font-mono-tech uppercase`} />
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Vehicle Model</label>
+                <input name="model" required defaultValue={selectedVehicle?.model || ""} placeholder="TRUCK-12" className={inputClass} />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Type</label>
+                  <select name="type" defaultValue={selectedVehicle?.type || "Truck"} className={inputClass}>
+                    <option value="Truck">Heavy Truck</option>
+                    <option value="Mini">Mini Truck</option>
+                    <option value="Van">Cargo Van</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Region</label>
+                  <select name="region" defaultValue={selectedVehicle?.region || "West"} className={inputClass}>
+                    <option value="North">North</option>
+                    <option value="South">South</option>
+                    <option value="East">East</option>
+                    <option value="West">West</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Max Payload (kg)</label>
+                  <input name="maxCapacity" type="number" min="1" required defaultValue={selectedVehicle?.maxCapacity || ""} className={`${inputClass} font-mono-tech`} />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Odometer (km)</label>
+                  <input name="odometer" type="number" min="0" required defaultValue={selectedVehicle?.odometer ?? 0} className={`${inputClass} font-mono-tech`} />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Acquisition Cost (INR ₹)</label>
+                <input name="acquisitionCost" type="number" min="1" required defaultValue={selectedVehicle?.acquisitionCost || ""} className={`${inputClass} font-mono-tech`} />
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Operational Status</label>
+                <select name="status" defaultValue={selectedVehicle?.status || "Available"} className={inputClass}>
+                  <option value="Available">Available</option>
+                  {drawerMode === "edit" && selectedVehicle?.status === "On Trip" && (
+                    <option value="On Trip">On Trip (managed by dispatch)</option>
                   )}
-
-                  {/* Reg Number */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Registration Number</label>
-                    <input
-                      type="text"
-                      name="registrationNumber"
-                      required
-                      placeholder="GJ01AB1234"
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-bold uppercase"
-                    />
-                  </div>
-
-                  {/* Model */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Vehicle Model</label>
-                    <input
-                      type="text"
-                      name="model"
-                      required
-                      placeholder="TRUCK-12 or VAN-03"
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Type */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Vehicle Type</label>
-                    <select
-                      name="type"
-                      required
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                    >
-                      <option value="Van">Van</option>
-                      <option value="Truck">Truck</option>
-                      <option value="Mini">Mini Truck</option>
-                    </select>
-                  </div>
-
-                  {/* Capacity */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Max Capacity (kg)</label>
-                    <input
-                      type="number"
-                      name="maxCapacity"
-                      required
-                      min="1"
-                      placeholder="1500"
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Odometer */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Current Odometer (km)</label>
-                    <input
-                      type="number"
-                      name="odometer"
-                      required
-                      min="0"
-                      placeholder="12000"
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Acquisition Cost */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Acquisition Cost (₹)</label>
-                    <input
-                      type="number"
-                      name="acquisitionCost"
-                      required
-                      min="1"
-                      placeholder="500000"
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Region */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Region</label>
-                    <select
-                      name="region"
-                      required
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                    >
-                      <option value="West">West</option>
-                      <option value="North">North</option>
-                      <option value="East">East</option>
-                      <option value="South">South</option>
-                    </select>
-                  </div>
-
-                  {/* Status */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Operational Status</label>
-                    <select
-                      name="status"
-                      required
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                    >
-                      <option value="Available">Available</option>
-                      <option value="On Trip">On Trip</option>
-                      <option value="In Shop">In Shop</option>
-                      <option value="Retired">Retired</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Submit Buttons */}
-              <div className="p-6 border-t border-slate-200 dark:border-[#1E293B] bg-slate-50/50 dark:bg-zinc-950/20 flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => setAddOpen(false)}
-                  className="flex-1 h-10 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="flex-1 h-10 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-colors shadow-md shadow-blue-600/10 disabled:opacity-50"
-                >
-                  {isPending ? "Submitting..." : "Add Vehicle"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* EDIT VEHICLE SLIDE-OUT DRAWER */}
-      {editOpen && selectedVehicle && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setEditOpen(false)}></div>
-          <div className="relative w-full max-w-md bg-white dark:bg-[#0B0F19] border-l border-slate-200 dark:border-[#1E293B] shadow-2xl h-full flex flex-col justify-between animate-slide-in">
-            <form onSubmit={handleEditSubmit} className="h-full flex flex-col justify-between">
-              <div>
-                <div className="p-6 border-b border-slate-200 dark:border-[#1E293B] flex justify-between items-center bg-slate-50/50 dark:bg-zinc-950/20">
-                  <div>
-                    <h3 className="text-base font-black text-slate-900 dark:text-zinc-50">Edit Vehicle</h3>
-                    <p className="text-xs text-slate-400">Modify details for vehicle: {selectedVehicle.registrationNumber}</p>
-                  </div>
-                  <button type="button" onClick={() => setEditOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400">
-                    <X className="h-5 w-5" />
-                  </button>
-                </div>
-
-                <div className="p-6 space-y-4 max-h-[calc(100vh-180px)] overflow-y-auto">
-                  {formError && (
-                    <div className="p-3.5 bg-rose-50 dark:bg-rose-500/5 border border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400 rounded-xl text-xs font-semibold flex items-center gap-2">
-                      <AlertCircle className="h-4.5 w-4.5" />
-                      {formError}
-                    </div>
-                  )}
-
-                  {/* Reg Number */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Registration Number</label>
-                    <input
-                      type="text"
-                      name="registrationNumber"
-                      required
-                      defaultValue={selectedVehicle.registrationNumber}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-bold uppercase"
-                    />
-                  </div>
-
-                  {/* Model */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Vehicle Model</label>
-                    <input
-                      type="text"
-                      name="model"
-                      required
-                      defaultValue={selectedVehicle.model}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Type */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Vehicle Type</label>
-                    <select
-                      name="type"
-                      required
-                      defaultValue={selectedVehicle.type}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                    >
-                      <option value="Van">Van</option>
-                      <option value="Truck">Truck</option>
-                      <option value="Mini">Mini Truck</option>
-                    </select>
-                  </div>
-
-                  {/* Capacity */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Max Capacity (kg)</label>
-                    <input
-                      type="number"
-                      name="maxCapacity"
-                      required
-                      min="1"
-                      defaultValue={selectedVehicle.maxCapacity}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Odometer */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Current Odometer (km)</label>
-                    <input
-                      type="number"
-                      name="odometer"
-                      required
-                      min="0"
-                      defaultValue={selectedVehicle.odometer}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Acquisition Cost */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Acquisition Cost (₹)</label>
-                    <input
-                      type="number"
-                      name="acquisitionCost"
-                      required
-                      min="1"
-                      defaultValue={selectedVehicle.acquisitionCost}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                    />
-                  </div>
-
-                  {/* Region */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Region</label>
-                    <select
-                      name="region"
-                      required
-                      defaultValue={selectedVehicle.region || "West"}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                    >
-                      <option value="West">West</option>
-                      <option value="North">North</option>
-                      <option value="East">East</option>
-                      <option value="South">South</option>
-                    </select>
-                  </div>
-
-                  {/* Status */}
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Operational Status</label>
-                    <select
-                      name="status"
-                      required
-                      defaultValue={selectedVehicle.status}
-                      className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                    >
-                      <option value="Available">Available</option>
-                      <option value="On Trip">On Trip</option>
-                      <option value="In Shop">In Shop</option>
-                      <option value="Retired">Retired</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Submit Buttons */}
-              <div className="p-6 border-t border-slate-200 dark:border-[#1E293B] bg-slate-50/50 dark:bg-zinc-950/20 flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(false)}
-                  className="flex-1 h-10 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="flex-1 h-10 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-colors shadow-md shadow-blue-600/10 disabled:opacity-50"
-                >
-                  {isPending ? "Saving..." : "Save Changes"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* DELETE CONFIRMATION DIALOG MODAL */}
-      {deleteOpen && selectedVehicle && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setDeleteOpen(false)}></div>
-          <div className="relative w-full max-w-sm bg-white dark:bg-[#121214] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-xl p-6 space-y-4 animate-slide-in">
-            <div className="flex items-start gap-3 text-rose-500">
-              <AlertCircle className="h-6 w-6 shrink-0 mt-0.5" />
-              <div>
-                <h4 className="text-sm font-black text-slate-900 dark:text-zinc-150">Confirm Deletion</h4>
-                <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed mt-1">
-                  Are you absolutely sure you want to delete vehicle <strong className="font-extrabold text-slate-800 dark:text-zinc-300">{selectedVehicle.registrationNumber}</strong>? 
-                  This will also purge all linked maintenance records, fuel logs, and historical trips. This action cannot be undone.
+                  <option value="In Shop">In Shop</option>
+                  <option value="Retired">Retired</option>
+                </select>
+                <p className="text-[10.5px] text-[var(--to-text-subtle)]">
+                  Status changes conflicting with active trips or workshop tickets are blocked server-side.
                 </p>
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                onClick={() => setDeleteOpen(false)}
-                className="h-9 px-4 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-              >
+            <div className="px-5 py-3.5 border-t border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex justify-end gap-2">
+              <button type="button" onClick={() => setDrawerMode("none")} className="h-9 px-3.5 rounded-[5px] border border-[var(--to-border-strong)] text-xs text-[var(--to-text-muted)] cursor-pointer">
                 Cancel
               </button>
-              <button
-                onClick={handleDeleteConfirm}
-                disabled={isPending}
-                className="h-9 px-4 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {isPending ? "Deleting..." : "Delete Vehicle"}
+              <button type="submit" disabled={isPending} className="btn-lime h-9 px-4 rounded-[5px] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {drawerMode === "add" ? "Register Vehicle" : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* RETIRE CONFIRM */}
+      {retireTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#080D11]/70 backdrop-blur-xs">
+          <div className="w-full max-w-sm bg-[var(--to-surface)] border border-[var(--to-border-strong)] rounded-[8px] p-5 space-y-4 shadow-2xl">
+            <h4 className="font-display text-sm font-bold text-[var(--to-text)]">Retire {retireTarget.registrationNumber}?</h4>
+            <p className="text-xs text-[var(--to-text-muted)] leading-relaxed">
+              Marks this vehicle Retired (blocked from future dispatch) while preserving all historical trips, fuel receipts, and maintenance records.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRetireTarget(null)} className="h-8.5 px-3 rounded-[5px] border border-[var(--to-border-strong)] text-xs cursor-pointer">Cancel</button>
+              <button type="button" disabled={isPending} onClick={handleRetire} className="h-8.5 px-3.5 rounded-[5px] bg-[var(--to-amber)] text-[#080D11] text-xs font-bold cursor-pointer">
+                Confirm Retire
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GUARDED DELETE CONFIRM */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-[#080D11]/70 backdrop-blur-xs">
+          <div className="w-full max-w-sm bg-[var(--to-surface)] border border-[var(--to-border-strong)] rounded-[8px] p-5 space-y-4 shadow-2xl">
+            <h4 className="font-display text-sm font-bold text-[var(--to-text)]">Delete {deleteTarget.registrationNumber}?</h4>
+            <p className="text-xs text-[var(--to-text-muted)] leading-relaxed">
+              Permanent deletion is only allowed when zero trips, fuel receipts, or service tickets reference this vehicle. Otherwise use <strong>Retire</strong>.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteTarget(null)} className="h-8.5 px-3 rounded-[5px] border border-[var(--to-border-strong)] text-xs cursor-pointer">Cancel</button>
+              <button type="button" disabled={isPending} onClick={handleDelete} className="h-8.5 px-3.5 rounded-[5px] bg-[var(--to-red)] text-white text-xs font-bold cursor-pointer">
+                Try Delete
               </button>
             </div>
           </div>

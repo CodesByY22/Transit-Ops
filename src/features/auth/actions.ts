@@ -2,55 +2,88 @@
 
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/db";
+import {
+  getVerifiedSession,
+  signSessionToken,
+  verifyPassword,
+  type UserRole,
+} from "@/lib/auth";
 
-// In-memory lockout map: key is email, value is lockout details
-// Since server actions load in memory, this persists within the process.
+// In-memory rate-limit & lockout map keyed by normalized email.
 const lockoutMap = new Map<string, { attempts: number; lockUntil: number }>();
+
+const DEMO_ROLE_EMAIL_MAP: Record<UserRole, string> = {
+  "Fleet Manager": "manager@transitops.in",
+  Dispatcher: "raven.k@transitops.in",
+  "Safety Officer": "safety@transitops.in",
+  "Financial Analyst": "analyst@transitops.in",
+};
 
 export interface AuthState {
   success: boolean;
   error?: string;
-  lockoutRemaining?: number; // in seconds
+  lockoutRemaining?: number;
 }
 
-export async function login(prevState: any, formData: FormData): Promise<AuthState> {
-  const email = formData.get("email")?.toString().trim();
-  const password = formData.get("password")?.toString();
+async function issueSessionCookie(
+  user: { id: number; email: string; name: string; role: { name: string } },
+  rememberMe: boolean
+) {
+  const maxAge = rememberMe ? 60 * 60 * 24 * 7 : 60 * 60 * 4;
+  const token = signSessionToken(
+    {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role.name as UserRole,
+    },
+    maxAge
+  );
+
+  const cookieStore = await cookies();
+  cookieStore.set("session", token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge,
+    path: "/",
+  });
+}
+
+export async function login(prevState: AuthState, formData: FormData): Promise<AuthState> {
+  void prevState;
+  const email = formData.get("email")?.toString().trim().toLowerCase();
+  const password = formData.get("password")?.toString() || "";
+  const rememberMe = formData.get("rememberMe") === "on";
 
   if (!email || !password) {
-    return { success: false, error: "Please enter both email and password." };
+    return { success: false, error: "Please enter both email address and password." };
   }
 
-  // Check Lockout
   const now = Date.now();
   const lockout = lockoutMap.get(email);
   if (lockout && lockout.attempts >= 5 && lockout.lockUntil > now) {
     const remaining = Math.ceil((lockout.lockUntil - now) / 1000);
     return {
       success: false,
-      error: `Too many failed attempts. Account locked.`,
+      error: "Too many failed attempts. Account temporarily locked.",
       lockoutRemaining: remaining,
     };
   }
 
   try {
-    // Find user and include role
     const user = await prisma.user.findUnique({
       where: { email },
       include: { role: true },
     });
 
-    // Simple password verification
-    // Since seed uses format pbkdf2_sha256$placeholder$mahavir123, we check if passwordHash ends with the input password.
-    const isValidPassword = user && user.passwordHash.endsWith(password);
+    const isValid = user ? verifyPassword(password, user.passwordHash) : false;
 
-    if (!user || !isValidPassword) {
-      // Record failed attempt
+    if (!user || !isValid) {
       const attempts = lockout ? (lockout.attempts >= 5 ? 1 : lockout.attempts + 1) : 1;
-      const lockUntil = attempts >= 5 ? Date.now() + 30000 : 0; // 30s lockout
+      const lockUntil = attempts >= 5 ? Date.now() + 30000 : 0;
       lockoutMap.set(email, { attempts, lockUntil });
 
-      const remainingAttempts = 5 - attempts;
       if (attempts >= 5) {
         return {
           success: false,
@@ -60,33 +93,38 @@ export async function login(prevState: any, formData: FormData): Promise<AuthSta
       }
       return {
         success: false,
-        error: `Invalid email or password. ${remainingAttempts} attempts remaining.`,
+        error: `Invalid credentials. ${5 - attempts} attempt${5 - attempts === 1 ? "" : "s"} remaining.`,
       };
     }
 
-    // Success: clear lockout
     lockoutMap.delete(email);
-
-    // Create session cookie
-    const sessionData = {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role.name,
-    };
-
-    const cookieStore = await cookies();
-    cookieStore.set("session", JSON.stringify(sessionData), {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 60 * 60 * 2, // 2 hours
-      path: "/",
-    });
-
+    await issueSessionCookie(user, rememberMe);
     return { success: true };
   } catch (error) {
     console.error("Login server error:", error);
-    return { success: false, error: "An unexpected error occurred. Please try again." };
+    return { success: false, error: "Unable to sign in right now. Please try again." };
+  }
+}
+
+// Isolated server-side demo sign-in so demo passwords are never hardcoded in client bundles.
+export async function demoLogin(role: UserRole): Promise<AuthState> {
+  const allowedEmail = DEMO_ROLE_EMAIL_MAP[role];
+  if (!allowedEmail) {
+    return { success: false, error: "Unknown demo role requested." };
+  }
+  try {
+    const user = await prisma.user.findUnique({
+      where: { email: allowedEmail },
+      include: { role: true },
+    });
+    if (!user || user.role.name !== role) {
+      return { success: false, error: "Demo account is not configured in this database." };
+    }
+    await issueSessionCookie(user, false);
+    return { success: true };
+  } catch (error) {
+    console.error("Demo login error:", error);
+    return { success: false, error: "Unable to connect to authentication service." };
   }
 }
 
@@ -96,17 +134,5 @@ export async function logout() {
 }
 
 export async function getSession() {
-  const cookieStore = await cookies();
-  const session = cookieStore.get("session")?.value;
-  if (!session) return null;
-  try {
-    return JSON.parse(session) as {
-      id: number;
-      email: string;
-      name: string;
-      role: string;
-    };
-  } catch {
-    return null;
-  }
+  return getVerifiedSession();
 }

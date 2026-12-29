@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useCallback } from "react";
-import { AlertCircle, CheckCircle, Info, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, XCircle, X } from "lucide-react";
 
 export type ToastType = "success" | "error" | "info" | "warning";
 
@@ -30,12 +30,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const showToast = useCallback(
     (type: ToastType, title: string, message?: string) => {
       const id = Math.random().toString(36).substring(2, 9);
-      setToasts((prev) => [...prev, { id, type, title, message }]);
-      
-      // Auto dismiss after 4 seconds
-      setTimeout(() => {
-        dismissToast(id);
-      }, 4000);
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, message }]);
+      setTimeout(() => dismissToast(id), 4500);
     },
     [dismissToast]
   );
@@ -43,45 +39,49 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ toasts, showToast, dismissToast }}>
       {children}
-      {/* Toast Portal/Container */}
-      <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-3 max-w-sm w-full">
+      <div
+        className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2.5 max-w-sm w-[calc(100vw-2.5rem)] pointer-events-none"
+        role="status"
+        aria-live="polite"
+      >
         {toasts.map((toast) => {
-          let icon = <Info className="h-5 w-5 text-blue-400" />;
-          let borderColor = "border-blue-500/30";
-          let bgColor = "bg-zinc-900/90";
-          let glowColor = "shadow-blue-500/10";
-          
+          let accent = "var(--to-cyan)";
+          let icon = <Info className="h-4 w-4 shrink-0" style={{ color: accent }} />;
+
           if (toast.type === "success") {
-            icon = <CheckCircle className="h-5 w-5 text-emerald-400" />;
-            borderColor = "border-emerald-500/30";
-            glowColor = "shadow-emerald-500/10";
+            accent = "var(--to-accent-text)";
+            icon = <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: accent }} />;
           } else if (toast.type === "error") {
-            icon = <AlertCircle className="h-5 w-5 text-rose-400" />;
-            borderColor = "border-rose-500/30";
-            glowColor = "shadow-rose-500/10";
+            accent = "var(--to-red)";
+            icon = <XCircle className="h-4 w-4 shrink-0" style={{ color: accent }} />;
           } else if (toast.type === "warning") {
-            icon = <AlertCircle className="h-5 w-5 text-amber-400" />;
-            borderColor = "border-amber-500/30";
-            glowColor = "shadow-amber-500/10";
+            accent = "var(--to-amber)";
+            icon = <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: accent }} />;
           }
 
           return (
             <div
               key={toast.id}
-              className={`flex items-start gap-3 p-4 rounded-xl border ${borderColor} ${bgColor} backdrop-blur-xl shadow-lg ${glowColor} transition-all duration-300 animate-slide-in`}
+              className="pointer-events-auto flex items-start gap-3 px-3.5 py-3 rounded-[6px] bg-[var(--to-surface)] border border-[var(--to-border-strong)] shadow-[var(--to-shadow-panel)] animate-slide-in relative overflow-hidden"
             >
-              <div className="shrink-0 mt-0.5">{icon}</div>
-              <div className="flex-1 space-y-1">
-                <h4 className="text-xs font-bold text-zinc-100">{toast.title}</h4>
+              <div
+                className="w-0.5 absolute left-0 top-0 bottom-0"
+                style={{ backgroundColor: accent }}
+              />
+              <div className="mt-0.5 pl-1">{icon}</div>
+              <div className="flex-1 min-w-0">
+                <h4 className="text-xs font-semibold text-[var(--to-text)]">{toast.title}</h4>
                 {toast.message && (
-                  <p className="text-[11px] text-zinc-400 leading-relaxed font-medium">
+                  <p className="text-[11px] text-[var(--to-text-muted)] leading-relaxed mt-0.5">
                     {toast.message}
                   </p>
                 )}
               </div>
               <button
+                type="button"
                 onClick={() => dismissToast(toast.id)}
-                className="shrink-0 p-1 text-zinc-500 hover:text-zinc-300 rounded transition-colors"
+                className="shrink-0 p-1 text-[var(--to-text-subtle)] hover:text-[var(--to-text)] rounded cursor-pointer"
+                aria-label="Dismiss notification"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

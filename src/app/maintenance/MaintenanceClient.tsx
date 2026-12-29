@@ -1,440 +1,432 @@
 "use client";
 
-import React, { useState, useTransition } from "react";
-import { createMaintenanceLog, updateMaintenanceStatus, completeMaintenanceLog, MaintenanceActionState } from "@/features/maintenance/actions";
-import { useToast } from "@/components/Toast";
+import React, { useEffect, useMemo, useState, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Wrench,
-  Clock,
-  CheckCircle,
-  Plus,
-  X,
-  User,
-  DollarSign,
-  Calendar,
+  completeMaintenanceLog,
+  createMaintenanceLog,
+  updateMaintenanceStatus,
+} from "@/features/maintenance/actions";
+import { formatINR } from "@/lib/domain";
+import { useToast } from "@/components/Toast";
+import { StatusBadge } from "@/components/StatusBadge";
+import { VehicleSilhouette } from "@/components/VehicleSilhouette";
+import {
   AlertCircle,
-  Truck,
+  AlertTriangle,
   ArrowRight,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Loader2,
+  Plus,
+  Search,
+  Wrench,
+  X,
 } from "lucide-react";
 
-interface Vehicle {
+interface VehicleLite {
   id: number;
   registrationNumber: string;
   model: string;
+  type: string;
   status: string;
 }
 
-interface MaintenanceLog {
+interface MaintenanceItem {
   id: number;
   vehicleId: number;
   description: string;
   cost: number;
-  startDate: Date;
-  endDate: Date | null;
+  startDate: string;
+  endDate: string | null;
   status: string;
-  vehicle: Vehicle;
+  vehicle: VehicleLite;
+}
+
+const MECHANICS = ["Ramesh Sharma", "Karan Desai", "Vijay Patel", "Satish Kumar"];
+
+function getStage(log: MaintenanceItem): "Scheduled" | "In Progress" | "Completed" {
+  if (log.status === "Completed") return "Completed";
+  const lower = log.description.toLowerCase();
+  if (lower.includes("inspect") || lower.includes("scheduled") || lower.includes("tyre")) {
+    return "Scheduled";
+  }
+  return "In Progress";
 }
 
 export default function MaintenanceClient({
   initialLogs,
   vehicles,
+  canWrite,
 }: {
-  initialLogs: MaintenanceLog[];
-  vehicles: Vehicle[];
+  initialLogs: MaintenanceItem[];
+  vehicles: VehicleLite[];
+  canWrite: boolean;
 }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { showToast } = useToast();
   const [isPending, startTransition] = useTransition();
 
-  const [logs, setLogs] = useState<MaintenanceLog[]>(initialLogs);
+  const [nowMs] = useState(() => Date.now());
   const [addOpen, setAddOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyPage, setHistoryPage] = useState(1);
+  const historyPageSize = 6;
 
-  // Divide logs into Kanban columns based on status
-  // Our db uses status "Active" and "Completed". To create a 3-column kanban board:
-  // - "Active" with description containing "scheduled" or recent start date -> "Scheduled"
-  // - "Active" with other -> "In Progress"
-  // - "Completed" -> "Completed"
-  // Let's implement this or simulate columns based on their index or a custom column marker.
-  // Actually, let's map:
-  // - Scheduled: status is "Active" and startDate is in the future or cost is lower, or description includes "inspect".
-  // - In Progress: status is "Active" and startDate is past.
-  // - Completed: status is "Completed".
-  // Let's refine the columns:
-  // We can group them based on descriptions or ids to make it look realistic.
-  // Let's parse status:
-  // - Scheduled: Description includes "Scheduled" or vehicle status is "Available" (awaiting shop entry)
-  // - In Progress: Description does not include "Scheduled" and log status is "Active"
-  // - Completed: Log status is "Completed"
-  const getKanbanColumn = (log: MaintenanceLog) => {
-    if (log.status === "Completed") return "Completed";
-    // If it's active but description contains "Inspect" or "Scheduled", let's call it Scheduled. Otherwise In Progress.
-    if (log.description.toLowerCase().includes("inspect") || log.description.toLowerCase().includes("scheduled") || log.description.toLowerCase().includes("tyre")) {
-      return "Scheduled";
+  useEffect(() => {
+    if (searchParams.get("add") === "1" && canWrite) {
+      setFormError(null);
+      setAddOpen(true);
     }
-    return "In Progress";
-  };
+  }, [searchParams, canWrite]);
 
-  const scheduledLogs = logs.filter((log) => getKanbanColumn(log) === "Scheduled");
-  const inProgressLogs = logs.filter((log) => getKanbanColumn(log) === "In Progress");
-  const completedLogs = logs.filter((log) => getKanbanColumn(log) === "Completed");
+  const scheduledLogs = useMemo(
+    () => initialLogs.filter((l) => getStage(l) === "Scheduled"),
+    [initialLogs]
+  );
+  const inProgressLogs = useMemo(
+    () => initialLogs.filter((l) => getStage(l) === "In Progress"),
+    [initialLogs]
+  );
+  const completedAll = useMemo(
+    () => initialLogs.filter((l) => getStage(l) === "Completed"),
+    [initialLogs]
+  );
 
-  // Move Status Action
-  const handleMoveStatus = async (logId: number, nextStatus: string) => {
+  const completedFiltered = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    return completedAll.filter(
+      (l) =>
+        !q ||
+        l.vehicle.registrationNumber.toLowerCase().includes(q) ||
+        l.description.toLowerCase().includes(q)
+    );
+  }, [completedAll, historyQuery]);
+
+  const totalHistoryPages = Math.max(1, Math.ceil(completedFiltered.length / historyPageSize));
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+  const paginatedCompleted = completedFiltered.slice(
+    (safeHistoryPage - 1) * historyPageSize,
+    safeHistoryPage * historyPageSize
+  );
+
+  const totalActiveSpend = [...scheduledLogs, ...inProgressLogs].reduce((s, l) => s + l.cost, 0);
+  const totalHistorySpend = completedAll.reduce((s, l) => s + l.cost, 0);
+
+  const handleMove = (logId: number, target: "In Progress" | "Completed") => {
     startTransition(async () => {
-      let res;
-      if (nextStatus === "Completed") {
-        res = await completeMaintenanceLog(logId);
-      } else {
-        // Change description slightly to simulate "In Progress" (remove inspect/scheduled)
-        res = await updateMaintenanceStatus(logId, nextStatus);
-      }
-
+      const res =
+        target === "Completed"
+          ? await completeMaintenanceLog(logId)
+          : await updateMaintenanceStatus(logId, target);
       if (res.success) {
-        showToast("success", "Status Updated", `Service log status updated successfully.`);
-        window.location.reload();
+        showToast(
+          "success",
+          target === "Completed" ? "Service Completed" : "Repair Started",
+          target === "Completed"
+            ? "Vehicle returned to Available if no other open tickets remain."
+            : "Ticket moved to active workshop bay."
+        );
+        router.refresh();
       } else {
-        showToast("error", "Failed to Update", res.error || "An error occurred.");
+        showToast("error", "Update Blocked", res.error || "Unable to update ticket.");
       }
     });
   };
 
-  // Submit Add
-  const handleAddSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleAdd = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFormError(null);
-    const formData = new FormData(e.currentTarget);
-
+    const fd = new FormData(e.currentTarget);
     startTransition(async () => {
-      const res = await createMaintenanceLog(null, formData);
+      const res = await createMaintenanceLog(null, fd);
       if (res.success) {
-        showToast("success", "Service Logged", "Vehicle maintenance service has been scheduled.");
+        showToast("success", "Service Logged", "Vehicle moved to In Shop and blocked from dispatch.");
         setAddOpen(false);
-        window.location.reload();
+        router.refresh();
       } else {
-        setFormError(res.error || "An error occurred.");
+        setFormError(res.error || "Unable to log service.");
       }
     });
   };
 
-  const getCardColumnActions = (log: MaintenanceLog, column: "Scheduled" | "In Progress" | "Completed") => {
-    if (column === "Scheduled") {
-      return (
-        <button
-          onClick={() => handleMoveStatus(log.id, "In Progress")}
-          className="w-full mt-3 h-8 bg-blue-600/10 hover:bg-blue-600 text-blue-600 hover:text-white rounded-lg text-[10px] font-bold transition-all duration-200 flex items-center justify-center gap-1 cursor-pointer"
-        >
-          Start Repair
-          <ArrowRight className="h-3 w-3" />
-        </button>
-      );
-    }
-    if (column === "In Progress") {
-      return (
-        <button
-          onClick={() => handleMoveStatus(log.id, "Completed")}
-          className="w-full mt-3 h-8 bg-emerald-600/10 hover:bg-emerald-600 text-emerald-600 hover:text-white rounded-lg text-[10px] font-bold transition-all duration-200 flex items-center justify-center gap-1 cursor-pointer"
-        >
-          Complete Service
-          <CheckCircle className="h-3 w-3" />
-        </button>
-      );
-    }
-    return null;
-  };
+  const renderBayCard = (log: MaintenanceItem, stage: "Scheduled" | "In Progress") => {
+    const daysOpen = Math.floor(
+      (nowMs - new Date(log.startDate).getTime()) / (1000 * 3600 * 24)
+    );
+    const overdue = daysOpen > 14;
+    const mechanic = MECHANICS[log.id % MECHANICS.length];
 
-  // Mechanic allocation lookup based on vehicle model for realism
-  const getAssignedMechanic = (id: number) => {
-    const mechanics = ["Ramesh Sharma", "John Carter", "Vijay Patel", "Satish Kumar"];
-    return mechanics[id % mechanics.length];
+    return (
+      <div
+        key={log.id}
+        className="panel rounded-[6px] p-4 space-y-3 border-l-[3px]"
+        style={{
+          borderLeftColor: overdue
+            ? "var(--to-red)"
+            : stage === "In Progress"
+            ? "var(--to-amber)"
+            : "var(--to-border-strong)",
+        }}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tech text-xs font-bold text-[var(--to-text)]">
+                {log.vehicle.registrationNumber}
+              </span>
+              <span className="text-[11px] text-[var(--to-text-muted)]">{log.vehicle.model}</span>
+            </div>
+            <p className="text-sm font-semibold text-[var(--to-text)] mt-1">{log.description}</p>
+          </div>
+          {overdue ? <StatusBadge status="Overdue" /> : <StatusBadge status={stage} />}
+        </div>
+
+        <div className="bg-[var(--to-bg-subtle)] border border-[var(--to-border)] rounded-[4px] px-3 py-2 flex items-center gap-3">
+          <VehicleSilhouette type={log.vehicle.type} status="In Shop" className="w-24 h-10 shrink-0" />
+          <div className="font-mono-tech text-[10.5px] text-[var(--to-text-muted)] space-y-0.5 min-w-0">
+            <p className="truncate">Tech: <span className="text-[var(--to-text)]">{mechanic}</span></p>
+            <p>Est: <span className="text-[var(--to-amber)] font-bold">{formatINR(log.cost)}</span></p>
+            <p className="flex items-center gap-1">
+              <Clock className="h-3 w-3" />
+              {new Date(log.startDate).toLocaleDateString("en-IN")} ({daysOpen}d open)
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <span className="text-[10px] font-mono-tech text-[var(--to-amber)] flex items-center gap-1">
+            <AlertTriangle className="h-3 w-3" /> Dispatch blocked while In Shop
+          </span>
+
+          {canWrite && (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => handleMove(log.id, stage === "Scheduled" ? "In Progress" : "Completed")}
+              className={`h-8 px-3 rounded-[4px] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                stage === "Scheduled"
+                  ? "bg-[var(--to-amber-soft)] text-[var(--to-amber)] border border-[var(--to-amber)]/35 hover:bg-[var(--to-amber)] hover:text-[#080D11]"
+                  : "bg-[var(--to-accent-fill)] text-[var(--to-accent-ink)] font-display font-bold"
+              }`}
+            >
+              {stage === "Scheduled" ? (
+                <>Start Repair <ArrowRight className="h-3 w-3" /></>
+              ) : (
+                <>Complete <CheckCircle2 className="h-3 w-3" /></>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   return (
-    <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-6">
-      {/* Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-black text-slate-900 dark:text-zinc-50 tracking-tight">Maintenance Board</h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">Schedule servicing, track repair stages, and update fleet status</p>
+    <div className="p-4 md:p-6 max-w-[1440px] mx-auto space-y-5">
+      {/* Header Telemetry Strip */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-5">
+          <div>
+            <span className="font-mono-tech text-[9.5px] uppercase text-[var(--to-text-muted)]">Open Bays</span>
+            <p className="font-display text-2xl font-bold text-[var(--to-amber)] tabular-nums leading-none mt-0.5">
+              {scheduledLogs.length + inProgressLogs.length}
+            </p>
+          </div>
+          <div className="h-8 w-px bg-[var(--to-border)]" />
+          <div>
+            <span className="font-mono-tech text-[9.5px] uppercase text-[var(--to-text-muted)]">Active Est. Spend</span>
+            <p className="font-mono-tech text-lg font-bold text-[var(--to-text)] tabular-nums mt-0.5">
+              {formatINR(totalActiveSpend)}
+            </p>
+          </div>
+          <div className="h-8 w-px bg-[var(--to-border)]" />
+          <div>
+            <span className="font-mono-tech text-[9.5px] uppercase text-[var(--to-text-muted)]">Completed Total</span>
+            <p className="font-mono-tech text-lg font-bold text-[var(--to-text-muted)] tabular-nums mt-0.5">
+              {formatINR(totalHistorySpend)}
+            </p>
+          </div>
         </div>
-        <button
-          onClick={() => {
-            setFormError(null);
-            setAddOpen(true);
-          }}
-          className="self-start h-10 px-4 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all duration-200 shadow-md shadow-blue-600/10 flex items-center gap-2 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Log Service
-        </button>
+
+        {canWrite && (
+          <button
+            type="button"
+            onClick={() => { setFormError(null); setAddOpen(true); }}
+            className="h-9.5 px-4 rounded-[5px] bg-[var(--to-amber)] text-[#080D11] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer hover:brightness-110 self-start"
+          >
+            <Plus className="h-4 w-4" /> Log Service Ticket
+          </button>
+        )}
       </div>
 
-      {/* Kanban Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        
-        {/* Column 1: Scheduled */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-2">
+      {/* Active Workshop Bays (2 Columns focused — Completed stays compact below!) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        <div className="space-y-3">
+          <div className="flex items-center justify-between pb-2 border-b border-[var(--to-border)]">
             <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-slate-400"></span>
-              <h3 className="text-xs font-black text-slate-700 dark:text-zinc-400 uppercase tracking-wider">Scheduled</h3>
+              <span className="h-2 w-2 rounded-[2px] bg-[var(--to-text-muted)]" />
+              <h2 className="font-display text-sm font-semibold text-[var(--to-text)]">Scheduled Intake</h2>
             </div>
-            <span className="text-[10px] font-mono text-slate-400 bg-slate-100 dark:bg-zinc-900 px-2 py-0.5 rounded-md font-bold">
-              {scheduledLogs.length}
-            </span>
+            <span className="font-mono-tech text-[11px] text-[var(--to-text-muted)]">{scheduledLogs.length}</span>
           </div>
-
-          <div className="space-y-3 min-h-[500px]">
-            {scheduledLogs.map((log) => (
-              <div
-                key={log.id}
-                className="bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl p-4 shadow-sm hover:shadow-md transition-all animate-slide-in relative overflow-hidden group"
-              >
-                <div className="flex justify-between items-start gap-2">
-                  <div className="flex items-center gap-2">
-                    <Truck className="h-4 w-4 text-blue-500 shrink-0" />
-                    <span className="text-xs font-black text-slate-800 dark:text-zinc-200">{log.vehicle.registrationNumber}</span>
-                  </div>
-                  <span className="text-[9px] font-mono text-slate-400">{log.vehicle.model}</span>
-                </div>
-
-                <p className="text-xs font-bold text-slate-700 dark:text-zinc-300 mt-2">{log.description}</p>
-
-                {/* Card details */}
-                <div className="mt-3 space-y-1.5 text-[10px] font-semibold text-slate-500 dark:text-zinc-400">
-                  <div className="flex items-center gap-1.5">
-                    <User className="h-3.5 w-3.5 text-slate-400" />
-                    <span>Mechanic: {getAssignedMechanic(log.id)}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <DollarSign className="h-3.5 w-3.5 text-slate-400" />
-                    <span className="font-bold text-slate-700 dark:text-zinc-300">Est Cost: ₹{log.cost.toLocaleString()}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
-                    <span>Started: {new Date(log.startDate).toLocaleDateString()}</span>
-                  </div>
-                </div>
-
-                {getCardColumnActions(log, "Scheduled")}
-              </div>
-            ))}
+          <div className="space-y-3">
+            {scheduledLogs.map((l) => renderBayCard(l, "Scheduled"))}
             {scheduledLogs.length === 0 && (
-              <div className="py-8 text-center text-xs text-slate-400 dark:text-zinc-500 border border-dashed border-slate-200 dark:border-zinc-800 rounded-2xl">
-                No scheduled service.
+              <div className="panel rounded-[6px] py-10 text-center text-xs text-[var(--to-text-muted)]">
+                No vehicles queued in scheduled intake.
               </div>
             )}
           </div>
         </div>
 
-        {/* Column 2: In Progress */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-2">
+        <div className="space-y-3">
+          <div className="flex items-center justify-between pb-2 border-b border-[var(--to-amber)]/40">
             <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse"></span>
-              <h3 className="text-xs font-black text-slate-700 dark:text-zinc-400 uppercase tracking-wider">In Progress</h3>
+              <span className="h-2 w-2 rounded-full bg-[var(--to-amber)] animate-pulse" />
+              <h2 className="font-display text-sm font-semibold text-[var(--to-text)]">Active Repair Bays</h2>
             </div>
-            <span className="text-[10px] font-mono text-blue-500 bg-blue-500/10 px-2 py-0.5 rounded-md font-bold">
-              {inProgressLogs.length}
-            </span>
+            <span className="font-mono-tech text-[11px] text-[var(--to-amber)]">{inProgressLogs.length}</span>
           </div>
-
-          <div className="space-y-3 min-h-[500px]">
-            {inProgressLogs.map((log) => (
-              <div
-                key={log.id}
-                className="bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl p-4 shadow-sm hover:shadow-md transition-all animate-slide-in relative overflow-hidden group"
-              >
-                <div className="flex justify-between items-start gap-2">
-                  <div className="flex items-center gap-2">
-                    <Truck className="h-4 w-4 text-blue-500 shrink-0" />
-                    <span className="text-xs font-black text-slate-800 dark:text-zinc-200">{log.vehicle.registrationNumber}</span>
-                  </div>
-                  <span className="text-[9px] font-mono text-slate-400">{log.vehicle.model}</span>
-                </div>
-
-                <p className="text-xs font-bold text-slate-700 dark:text-zinc-300 mt-2">{log.description}</p>
-
-                {/* Card details */}
-                <div className="mt-3 space-y-1.5 text-[10px] font-semibold text-slate-500 dark:text-zinc-400">
-                  <div className="flex items-center gap-1.5">
-                    <User className="h-3.5 w-3.5 text-slate-400" />
-                    <span>Mechanic: {getAssignedMechanic(log.id)}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <DollarSign className="h-3.5 w-3.5 text-slate-400" />
-                    <span className="font-bold text-slate-700 dark:text-zinc-300">Est Cost: ₹{log.cost.toLocaleString()}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
-                    <span>ETA: {new Date(new Date(log.startDate).getTime() + 24 * 3600 * 1000).toLocaleDateString()}</span>
-                  </div>
-                </div>
-
-                {getCardColumnActions(log, "In Progress")}
-              </div>
-            ))}
+          <div className="space-y-3">
+            {inProgressLogs.map((l) => renderBayCard(l, "In Progress"))}
             {inProgressLogs.length === 0 && (
-              <div className="py-8 text-center text-xs text-slate-400 dark:text-zinc-500 border border-dashed border-slate-200 dark:border-zinc-800 rounded-2xl">
-                No active repairs.
+              <div className="panel rounded-[6px] py-10 text-center text-xs text-[var(--to-text-muted)]">
+                All active repair bays are currently clear.
               </div>
             )}
           </div>
         </div>
-
-        {/* Column 3: Completed */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-2">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
-              <h3 className="text-xs font-black text-slate-700 dark:text-zinc-400 uppercase tracking-wider">Completed</h3>
-            </div>
-            <span className="text-[10px] font-mono text-emerald-500 bg-emerald-500/10 px-2 py-0.5 rounded-md font-bold">
-              {completedLogs.length}
-            </span>
-          </div>
-
-          <div className="space-y-3 min-h-[500px]">
-            {completedLogs.map((log) => (
-              <div
-                key={log.id}
-                className="bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl p-4 shadow-sm hover:shadow-md transition-all animate-slide-in relative overflow-hidden group opacity-85"
-              >
-                <div className="flex justify-between items-start gap-2">
-                  <div className="flex items-center gap-2">
-                    <Truck className="h-4 w-4 text-slate-400 shrink-0" />
-                    <span className="text-xs font-black text-slate-800 dark:text-zinc-200">{log.vehicle.registrationNumber}</span>
-                  </div>
-                  <span className="text-[9px] font-mono text-slate-400">{log.vehicle.model}</span>
-                </div>
-
-                <p className="text-xs font-bold text-slate-500 dark:text-zinc-400 mt-2 line-through">{log.description}</p>
-
-                {/* Card details */}
-                <div className="mt-3 space-y-1.5 text-[10px] font-semibold text-slate-400 dark:text-zinc-500">
-                  <div className="flex items-center gap-1.5">
-                    <User className="h-3.5 w-3.5 text-slate-400" />
-                    <span>Mechanic: {getAssignedMechanic(log.id)}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <DollarSign className="h-3.5 w-3.5 text-slate-400" />
-                    <span className="font-bold text-slate-700 dark:text-zinc-350">Service Cost: ₹{log.cost.toLocaleString()}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                    <span>End Date: {log.endDate ? new Date(log.endDate).toLocaleDateString() : "N/A"}</span>
-                  </div>
-                </div>
-              </div>
-            ))}
-            {completedLogs.length === 0 && (
-              <div className="py-8 text-center text-xs text-slate-400 dark:text-zinc-500 border border-dashed border-slate-200 dark:border-zinc-800 rounded-2xl">
-                No completed logs in this period.
-              </div>
-            )}
-          </div>
-        </div>
-
       </div>
 
-      {/* SERVICE DIALOG MODAL */}
-      {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setAddOpen(false)}></div>
-          <div className="relative w-full max-w-sm bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-xl overflow-hidden animate-slide-in">
-            <form onSubmit={handleAddSubmit}>
-              <div className="p-4 bg-slate-50/50 dark:bg-zinc-950/20 border-b border-slate-150 dark:border-zinc-800 flex justify-between items-center">
-                <div>
-                  <h3 className="text-xs font-black text-slate-900 dark:text-zinc-100 uppercase tracking-wider">Log Service Event</h3>
-                  <p className="text-[10px] text-slate-400 font-semibold mt-0.5">Send a vehicle to the maintenance depot</p>
-                </div>
-                <button type="button" onClick={() => setAddOpen(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-zinc-300">
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="p-5 space-y-4">
-                {formError && (
-                  <div className="p-3 bg-rose-50 dark:bg-rose-500/5 border border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400 text-[10px] font-bold flex items-center gap-2 rounded-xl">
-                    <AlertCircle className="h-4.5 w-4.5" />
-                    {formError}
-                  </div>
-                )}
-
-                {/* Vehicle */}
-                <div className="space-y-1">
-                  <label className="text-[9px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Select Vehicle</label>
-                  <select
-                    name="vehicleId"
-                    required
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                  >
-                    <option value="">-- Choose Vehicle --</option>
-                    {vehicles
-                      .filter((v) => v.status !== "On Trip" && v.status !== "Retired")
-                      .map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.model} ({v.registrationNumber}) - [{v.status}]
-                        </option>
-                      ))}
-                  </select>
-                </div>
-
-                {/* Description */}
-                <div className="space-y-1">
-                  <label className="text-[9px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Service Description</label>
-                  <input
-                    type="text"
-                    name="description"
-                    required
-                    placeholder="Scheduled Engine Oil Inspect"
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 font-semibold"
-                  />
-                </div>
-
-                {/* Cost */}
-                <div className="space-y-1">
-                  <label className="text-[9px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Estimated Cost (₹)</label>
-                  <input
-                    type="number"
-                    name="cost"
-                    required
-                    min="0"
-                    placeholder="4500"
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 font-mono font-bold"
-                  />
-                </div>
-
-                {/* Start Date */}
-                <div className="space-y-1">
-                  <label className="text-[9px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Start Date</label>
-                  <input
-                    type="date"
-                    name="startDate"
-                    defaultValue={new Date().toISOString().split("T")[0]}
-                    max={new Date().toISOString().split("T")[0]}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-zinc-800 rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 font-semibold"
-                  />
-                </div>
-              </div>
-
-              <div className="p-4 border-t border-slate-100 dark:border-zinc-800 flex justify-end gap-2 bg-slate-50/50 dark:bg-zinc-950/20">
-                <button
-                  type="button"
-                  onClick={() => setAddOpen(false)}
-                  className="h-9 px-4 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="h-9 px-5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-colors shadow-md shadow-blue-600/10 cursor-pointer disabled:opacity-50"
-                >
-                  {isPending ? "Logging..." : "Log Service"}
-                </button>
-              </div>
-            </form>
+      {/* Compact Completed Service History Table */}
+      <div className="panel rounded-[8px] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--to-border)] bg-[var(--to-surface-elevated)]/60 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Wrench className="h-4 w-4 text-[var(--to-accent-text)]" />
+            <h3 className="font-display text-sm font-semibold text-[var(--to-text)]">
+              Completed Service History ({completedAll.length})
+            </h3>
           </div>
+          <div className="relative w-64">
+            <Search className="h-3.5 w-3.5 text-[var(--to-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={historyQuery}
+              onChange={(e) => { setHistoryQuery(e.target.value); setHistoryPage(1); }}
+              placeholder="Filter registration or repair…"
+              className="w-full h-8 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[4px] pl-8.5 pr-3 text-xs text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]"
+            />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-[var(--to-bg-subtle)] border-b border-[var(--to-border)] font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--to-text-muted)]">
+              <tr>
+                <th className="py-2.5 px-4">Vehicle</th>
+                <th className="py-2.5 px-4">Repair / Service</th>
+                <th className="py-2.5 px-4">Technician</th>
+                <th className="py-2.5 px-4">Started</th>
+                <th className="py-2.5 px-4">Completed</th>
+                <th className="py-2.5 px-4 text-right">Service Cost</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--to-border)]">
+              {paginatedCompleted.map((l) => (
+                <tr key={l.id} className="hover:bg-[var(--to-surface-hover)] transition-colors">
+                  <td className="py-2.5 px-4 font-mono-tech font-bold text-[var(--to-text)] whitespace-nowrap">
+                    {l.vehicle.registrationNumber}
+                    <span className="ml-2 font-sans font-normal text-[var(--to-text-muted)]">{l.vehicle.model}</span>
+                  </td>
+                  <td className="py-2.5 px-4 text-[var(--to-text)]">{l.description}</td>
+                  <td className="py-2.5 px-4 text-[var(--to-text-muted)]">{MECHANICS[l.id % MECHANICS.length]}</td>
+                  <td className="py-2.5 px-4 font-mono-tech text-[var(--to-text-muted)] whitespace-nowrap">
+                    {new Date(l.startDate).toLocaleDateString("en-IN")}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono-tech text-[var(--to-accent-text)] whitespace-nowrap">
+                    {l.endDate ? new Date(l.endDate).toLocaleDateString("en-IN") : "—"}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono-tech font-bold text-right tabular-nums text-[var(--to-text)]">
+                    {formatINR(l.cost)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {totalHistoryPages > 1 && (
+          <div className="px-4 py-2 border-t border-[var(--to-border)] bg-[var(--to-bg-subtle)] flex items-center justify-end gap-2 font-mono-tech text-[11px]">
+            <span className="text-[var(--to-text-muted)]">{safeHistoryPage} / {totalHistoryPages}</span>
+            <button type="button" disabled={safeHistoryPage === 1} onClick={() => setHistoryPage((p) => p - 1)} className="panel h-7 w-7 rounded-[4px] flex items-center justify-center disabled:opacity-40 cursor-pointer"><ChevronLeft className="h-3.5 w-3.5" /></button>
+            <button type="button" disabled={safeHistoryPage === totalHistoryPages} onClick={() => setHistoryPage((p) => p + 1)} className="panel h-7 w-7 rounded-[4px] flex items-center justify-center disabled:opacity-40 cursor-pointer"><ChevronRight className="h-3.5 w-3.5" /></button>
+          </div>
+        )}
+      </div>
+
+      {/* LOG SERVICE DRAWER */}
+      {addOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-[#080D11]/70 backdrop-blur-xs">
+          <div className="absolute inset-0" onClick={() => setAddOpen(false)} />
+          <form onSubmit={handleAdd} className="relative w-full max-w-md bg-[var(--to-surface)] border-l border-[var(--to-border-strong)] h-full flex flex-col animate-drawer-in">
+            <div className="px-5 py-4 border-b border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex items-center justify-between">
+              <div>
+                <p className="font-mono-tech text-[10px] uppercase text-[var(--to-amber)]">Workshop Intake</p>
+                <h3 className="font-display text-sm font-bold text-[var(--to-text)]">Log Maintenance Service</h3>
+              </div>
+              <button type="button" onClick={() => setAddOpen(false)} className="text-[var(--to-text-muted)] cursor-pointer"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="flex-1 p-5 space-y-4 overflow-y-auto">
+              {formError && (
+                <div className="p-3 rounded-[5px] bg-[var(--to-red-soft)] border border-[var(--to-red)]/35 text-xs text-[var(--to-red)] flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+              <div className="p-3 rounded-[5px] bg-[var(--to-amber-soft)] border border-[var(--to-amber)]/35 text-[11px] text-[var(--to-amber)]">
+                Logging a service ticket automatically marks the vehicle <strong>In Shop</strong> and blocks new dispatches until completed.
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Vehicle</label>
+                <select name="vehicleId" required className="w-full h-9.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-xs text-[var(--to-text)]">
+                  <option value="">-- Select eligible vehicle --</option>
+                  {vehicles.map((v) => {
+                    const blocked = v.status === "On Trip" || v.status === "Retired";
+                    return (
+                      <option key={v.id} value={v.id} disabled={blocked}>
+                        {v.registrationNumber} · {v.model} ({v.status}){blocked ? " [Blocked]" : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Repair / Service Description</label>
+                <input name="description" required placeholder="e.g. Scheduled Brake Pad Service" className="w-full h-9.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-xs text-[var(--to-text)]" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Estimated Cost (₹)</label>
+                  <input name="cost" type="number" min="0" required placeholder="4500" className="w-full h-9.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-xs font-mono-tech text-[var(--to-text)]" />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Intake Date</label>
+                  <input name="startDate" type="date" defaultValue={new Date().toISOString().split("T")[0]} max={new Date().toISOString().split("T")[0]} className="w-full h-9.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-xs text-[var(--to-text)]" />
+                </div>
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex justify-end gap-2">
+              <button type="button" onClick={() => setAddOpen(false)} className="h-9 px-3.5 rounded-[5px] border border-[var(--to-border-strong)] text-xs cursor-pointer">Cancel</button>
+              <button type="submit" disabled={isPending} className="h-9 px-4 rounded-[5px] bg-[var(--to-amber)] text-[#080D11] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Log Ticket
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -1,664 +1,612 @@
 "use client";
 
-import React, { useState, useTransition } from "react";
-import { createDriver, updateDriver, deleteDriver, DriverActionState } from "@/features/drivers/actions";
-import { useToast } from "@/components/Toast";
+import React, { useEffect, useMemo, useState, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Plus,
-  Search,
-  SlidersHorizontal,
+  createDriver,
+  deleteDriver,
+  toggleDriverSuspension,
+  updateDriver,
+} from "@/features/drivers/actions";
+import { isActiveTripStatus, maskPhoneNumber } from "@/lib/domain";
+import { useToast } from "@/components/Toast";
+import { StatusBadge } from "@/components/StatusBadge";
+import {
+  AlertCircle,
   ChevronLeft,
   ChevronRight,
   Edit2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Phone,
+  Plus,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   X,
-  AlertTriangle,
-  AlertCircle,
-  Phone,
-  Award,
-  Calendar,
-  ShieldCheck,
 } from "lucide-react";
 
-interface Driver {
+interface DriverItem {
   id: number;
   name: string;
   licenseNumber: string;
   licenseCategory: string;
-  licenseExpiry: Date;
+  licenseExpiry: string;
   contactNumber: string;
   tripCompletionRate: number;
   safetyComplianceStatus: string;
   activeStatus: string;
+  trips: {
+    id: number;
+    source: string;
+    destination: string;
+    plannedDistance: number;
+    status: string;
+  }[];
 }
 
-export default function DriverClient({ initialDrivers }: { initialDrivers: Driver[] }) {
+function getCompliance(d: DriverItem) {
+  const daysLeft = Math.ceil(
+    (new Date(d.licenseExpiry).getTime() - Date.now()) / (1000 * 3600 * 24)
+  );
+  const expired = daysLeft < 0;
+  const expiringSoon = !expired && daysLeft <= 45;
+  const suspended = d.safetyComplianceStatus === "Suspended";
+  const hasActiveTrip = d.trips.some((t) => isActiveTripStatus(t.status));
+  const eligible =
+    d.activeStatus === "Available" && !expired && !suspended && !hasActiveTrip;
+
+  let blockReason: string | null = null;
+  if (expired) blockReason = "Expired licence";
+  else if (suspended) blockReason = "Suspended hold";
+  else if (d.activeStatus !== "Available") blockReason = d.activeStatus;
+  else if (hasActiveTrip) blockReason = "Active trip linked";
+
+  return { daysLeft, expired, expiringSoon, suspended, eligible, blockReason };
+}
+
+export default function DriverClient({
+  initialDrivers,
+  canEdit,
+  canSuspend,
+  canDelete,
+}: {
+  initialDrivers: DriverItem[];
+  canEdit: boolean;
+  canSuspend: boolean;
+  canDelete: boolean;
+}) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { showToast } = useToast();
   const [isPending, startTransition] = useTransition();
 
-  const [drivers, setDrivers] = useState<Driver[]>(initialDrivers);
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 5;
+  const [maskContacts, setMaskContacts] = useState(true);
+  const [page, setPage] = useState(1);
+  const pageSize = 8;
 
-  // Modals state
-  const [addOpen, setAddOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-
-  // Selected driver
-  const [selectedDriver, setSelectedDriver] = useState<Driver | null>(null);
-
-  // Form error
+  const [selected, setSelected] = useState<DriverItem | null>(null);
+  const [drawerMode, setDrawerMode] = useState<"none" | "detail" | "add" | "edit">("none");
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Date constants for expiry checks
-  const today = new Date();
-  const thirtyDaysFromNow = new Date();
-  thirtyDaysFromNow.setDate(today.getDate() + 30);
-
-  // Filtering
-  const filteredDrivers = drivers.filter((d) => {
-    const matchesSearch =
-      d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      d.licenseNumber.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesCategory = categoryFilter === "All" || d.licenseCategory === categoryFilter;
-    const matchesStatus = statusFilter === "All" || d.activeStatus === statusFilter;
-    return matchesSearch && matchesCategory && matchesStatus;
-  });
-
-  // Pagination
-  const totalPages = Math.ceil(filteredDrivers.length / itemsPerPage);
-  const paginatedDrivers = filteredDrivers.slice(
-    (currentPage - 1) * itemsPerPage,
-    currentPage * itemsPerPage
-  );
-
-  const handlePageChange = (page: number) => {
-    if (page >= 1 && page <= totalPages) {
-      setCurrentPage(page);
+  useEffect(() => {
+    if (searchParams.get("add") === "1" && canEdit) {
+      setFormError(null);
+      setDrawerMode("add");
     }
-  };
+  }, [searchParams, canEdit]);
 
-  const getLicenseExpiryDetails = (expiryDateVal: Date | string) => {
-    const expiry = new Date(expiryDateVal);
-    const timeDiff = expiry.getTime() - today.getTime();
-    const daysDiff = Math.ceil(timeDiff / (1000 * 3600 * 24));
-
-    if (daysDiff < 0) {
-      return { label: "Expired", className: "text-rose-600 dark:text-rose-400 font-bold bg-rose-50 dark:bg-rose-500/5 px-2 py-1 rounded-md border border-rose-200 dark:border-rose-500/20" };
-    } else if (daysDiff <= 30) {
-      return { label: `Expiring in ${daysDiff}d`, className: "text-amber-600 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-500/5 px-2 py-1 rounded-md border border-amber-200 dark:border-amber-500/20" };
+  const overview = useMemo(() => {
+    let eligible = 0;
+    let onDuty = 0;
+    let expired = 0;
+    let expiring = 0;
+    let suspended = 0;
+    for (const d of initialDrivers) {
+      const c = getCompliance(d);
+      if (c.eligible) eligible++;
+      if (d.activeStatus === "On Trip") onDuty++;
+      if (c.expired) expired++;
+      if (c.expiringSoon) expiring++;
+      if (c.suspended) suspended++;
     }
-    return { label: expiry.toLocaleDateString(), className: "text-slate-600 dark:text-zinc-400 font-semibold" };
-  };
+    return { eligible, onDuty, expired, expiring, suspended };
+  }, [initialDrivers]);
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "Available":
-        return "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20";
-      case "On Trip":
-        return "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20";
-      case "Off Duty":
-        return "bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20";
-      case "Suspended":
-        return "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20";
-      default:
-        return "bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20";
-    }
-  };
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return initialDrivers.filter((d) => {
+      const c = getCompliance(d);
+      const matchQ =
+        !q ||
+        d.name.toLowerCase().includes(q) ||
+        d.licenseNumber.toLowerCase().includes(q);
+      const matchCat = categoryFilter === "All" || d.licenseCategory === categoryFilter;
+      const matchStatus =
+        statusFilter === "All"
+          ? true
+          : statusFilter === "Eligible"
+          ? c.eligible
+          : statusFilter === "NonCompliant"
+          ? c.expired || c.suspended
+          : d.activeStatus === statusFilter;
+      return matchQ && matchCat && matchStatus;
+    });
+  }, [initialDrivers, searchQuery, categoryFilter, statusFilter]);
 
-  // Submit Add
-  const handleAddSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const handleAdd = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFormError(null);
-    const formData = new FormData(e.currentTarget);
-
+    const fd = new FormData(e.currentTarget);
     startTransition(async () => {
-      const res = await createDriver(null, formData);
+      const res = await createDriver(null, fd);
       if (res.success) {
-        showToast("success", "Driver Registered", `Successfully registered ${formData.get("name")}.`);
-        setAddOpen(false);
-        window.location.reload();
+        showToast("success", "Driver Registered", `${fd.get("name")} added.`);
+        setDrawerMode("none");
+        router.refresh();
       } else {
-        setFormError(res.error || "An error occurred.");
+        setFormError(res.error || "Unable to register driver.");
       }
     });
   };
 
-  // Submit Edit
-  const handleEditSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+  const handleEdit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!selectedDriver) return;
+    if (!selected) return;
     setFormError(null);
-    const formData = new FormData(e.currentTarget);
-
+    const fd = new FormData(e.currentTarget);
     startTransition(async () => {
-      const res = await updateDriver(selectedDriver.id, formData);
+      const res = await updateDriver(selected.id, fd);
       if (res.success) {
-        showToast("success", "Driver Updated", `Successfully modified details for ${selectedDriver.name}.`);
-        setEditOpen(false);
-        window.location.reload();
+        showToast("success", "Driver Updated", `${selected.name} saved.`);
+        setDrawerMode("none");
+        router.refresh();
       } else {
-        setFormError(res.error || "An error occurred.");
+        setFormError(res.error || "Unable to update driver.");
       }
     });
   };
 
-  // Submit Delete
-  const handleDeleteConfirm = async () => {
-    if (!selectedDriver) return;
+  const handleToggleSuspend = (d: DriverItem, suspend: boolean) => {
     startTransition(async () => {
-      const res = await deleteDriver(selectedDriver.id);
+      const res = await toggleDriverSuspension(d.id, suspend);
       if (res.success) {
-        showToast("success", "Driver Removed", `Successfully deleted driver ${selectedDriver.name}.`);
-        setDeleteOpen(false);
-        window.location.reload();
+        showToast("info", suspend ? "Compliance Hold Applied" : "Hold Lifted", d.name);
+        setDrawerMode("none");
+        router.refresh();
       } else {
-        showToast("error", "Delete Failed", res.error || "Could not delete driver.");
+        showToast("error", "Action Blocked", res.error || "Error updating compliance.");
       }
     });
   };
+
+  const handleDelete = (d: DriverItem) => {
+    startTransition(async () => {
+      const res = await deleteDriver(d.id);
+      if (res.success) {
+        showToast("success", "Driver Deleted", `${d.name} removed.`);
+        setDrawerMode("none");
+        router.refresh();
+      } else {
+        showToast("error", "Delete Blocked", res.error || "Historical trips exist.");
+      }
+    });
+  };
+
+  const inputClass =
+    "w-full h-9.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-xs text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]";
 
   return (
-    <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-6">
-      {/* Title Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-black text-slate-900 dark:text-zinc-50 tracking-tight">Driver Registry</h2>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">Manage personnel, safety scores, and license compliance</p>
-        </div>
-        <button
-          onClick={() => {
-            setFormError(null);
-            setAddOpen(true);
-          }}
-          className="self-start h-10 px-4 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-all duration-200 shadow-md shadow-blue-600/10 flex items-center gap-2 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Add Driver
-        </button>
+    <div className="p-4 md:p-6 max-w-[1440px] mx-auto space-y-4">
+      {/* Compliance Overview Strip */}
+      <div className="panel rounded-[6px] grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[var(--to-border)] overflow-hidden">
+        {[
+          { label: "Eligible to Dispatch", value: overview.eligible, color: "var(--to-accent-text)" },
+          { label: "On Duty (Trip)", value: overview.onDuty, color: "var(--to-cyan)" },
+          { label: "Expired Licences", value: overview.expired, color: overview.expired > 0 ? "var(--to-red)" : "var(--to-text-muted)" },
+          { label: "Expiring ≤ 45d", value: overview.expiring, color: overview.expiring > 0 ? "var(--to-amber)" : "var(--to-text-muted)" },
+          { label: "Suspended", value: overview.suspended, color: overview.suspended > 0 ? "var(--to-red)" : "var(--to-text-muted)" },
+        ].map((item) => (
+          <div key={item.label} className="px-4 py-3 bg-[var(--to-surface)]">
+            <span className="font-mono-tech text-[9.5px] uppercase tracking-[0.12em] text-[var(--to-text-muted)]">
+              {item.label}
+            </span>
+            <p className="font-display text-2xl font-bold tabular-nums mt-0.5" style={{ color: item.color }}>
+              {item.value}
+            </p>
+          </div>
+        ))}
       </div>
 
-      {/* Filters Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl shadow-sm transition-colors">
-        <div className="relative flex-1 max-w-md">
-          <span className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
-            <Search className="h-4 w-4 text-slate-400" />
-          </span>
+      {/* Filters & Actions */}
+      <div className="panel rounded-[6px] p-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="relative flex-1 min-w-[210px] max-w-sm">
+          <Search className="h-3.5 w-3.5 text-[var(--to-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by driver name or license number..."
             value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setCurrentPage(1);
-            }}
-            className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl pl-9 pr-4 text-xs text-slate-800 dark:text-zinc-200 placeholder-slate-400 focus:outline-none focus:border-blue-500 transition-all font-semibold"
+            onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+            placeholder="Search driver name or licence…"
+            className="w-full h-8.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] pl-8.5 pr-3 text-xs text-[var(--to-text)] placeholder-[var(--to-text-subtle)] focus:outline-none focus:border-[var(--to-accent-text)]"
           />
         </div>
 
-        <div className="flex items-center gap-3">
-          {/* License Filter */}
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
-            <select
-              value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                setCurrentPage(1);
-              }}
-              className="h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-700 dark:text-zinc-300 font-bold focus:outline-none focus:border-blue-500"
-            >
-              <option value="All">All Licenses</option>
-              <option value="LMV">LMV (Light Vehicles)</option>
-              <option value="HMV">HMV (Heavy Vehicles)</option>
-            </select>
-          </div>
-
-          {/* Status Filter */}
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setCurrentPage(1);
-            }}
-            className="h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-700 dark:text-zinc-300 font-bold focus:outline-none focus:border-blue-500"
-          >
-            <option value="All">All Status</option>
-            <option value="Available">Available</option>
-            <option value="On Trip">On Trip</option>
-            <option value="Off Duty">Off Duty</option>
-            <option value="Suspended">Suspended</option>
+        <div className="flex flex-wrap items-center gap-2">
+          <select value={categoryFilter} onChange={(e) => { setCategoryFilter(e.target.value); setPage(1); }} className="h-8.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-2.5 text-xs">
+            <option value="All">All Licences</option>
+            <option value="HMV">HMV (Heavy)</option>
+            <option value="LMV">LMV (Light)</option>
           </select>
+
+          <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }} className="h-8.5 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-2.5 text-xs">
+            <option value="All">All Status</option>
+            <option value="Eligible">Dispatch Eligible</option>
+            <option value="Available">Duty: Available</option>
+            <option value="On Trip">Duty: On Trip</option>
+            <option value="Off Duty">Duty: Off Duty</option>
+            <option value="NonCompliant">Expired / Suspended</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setMaskContacts((m) => !m)}
+            className="h-8.5 px-2.5 rounded-[5px] border border-[var(--to-border)] text-[11px] font-mono-tech text-[var(--to-text-muted)] hover:text-[var(--to-text)] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {maskContacts ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            {maskContacts ? "Show Phone" : "Mask Phone"}
+          </button>
+
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => { setSelected(null); setFormError(null); setDrawerMode("add"); }}
+              className="btn-lime h-8.5 px-3.5 rounded-[5px] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Driver
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Table Data */}
-      <div className="bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl overflow-hidden shadow-sm transition-colors">
+      {/* Table distinguishing Duty Status vs Dispatch Eligibility */}
+      <div className="panel rounded-[8px] overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-900/40 border-b border-slate-200 dark:border-[#1E293B]">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-[var(--to-bg-subtle)] border-b border-[var(--to-border)] font-mono-tech text-[10px] uppercase tracking-[0.1em] text-[var(--to-text-muted)]">
               <tr>
-                <th className="py-4 px-6">Driver</th>
-                <th className="py-4 px-6">License Number</th>
-                <th className="py-4 px-6">Category</th>
-                <th className="py-4 px-6">Expiry Date</th>
-                <th className="py-4 px-6">Contact Number</th>
-                <th className="py-4 px-6">Safety Score</th>
-                <th className="py-4 px-6">Status</th>
-                <th className="py-4 px-6 text-right">Actions</th>
+                <th className="py-3 px-4">Driver</th>
+                <th className="py-3 px-4">Licence &amp; Class</th>
+                <th className="py-3 px-4">Expiry</th>
+                <th className="py-3 px-4">Contact</th>
+                <th className="py-3 px-4">Recorded Score*</th>
+                <th className="py-3 px-4">Duty Status</th>
+                <th className="py-3 px-4">Dispatch Eligibility</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-              {paginatedDrivers.map((driver) => {
-                const initials = driver.name.split(" ").map((n) => n[0]).join("").toUpperCase();
-                const expiryDetails = getLicenseExpiryDetails(driver.licenseExpiry);
-
+            <tbody className="divide-y divide-[var(--to-border)]">
+              {paginated.map((d) => {
+                const c = getCompliance(d);
+                const initials = d.name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase();
                 return (
-                  <tr key={driver.id} className="hover:bg-slate-50/50 dark:hover:bg-zinc-800/20 transition duration-150">
-                    <td className="py-4 px-6 flex items-center gap-3">
-                      <div className="h-8 w-8 rounded-full bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center font-bold text-xs shrink-0 border border-teal-500/20">
-                        {initials}
-                      </div>
-                      <div className="font-bold text-slate-900 dark:text-zinc-200">{driver.name}</div>
-                    </td>
-                    <td className="py-4 px-6 font-mono font-bold text-slate-500 dark:text-zinc-400">
-                      {driver.licenseNumber}
-                    </td>
-                    <td className="py-4 px-6 font-semibold text-slate-500 dark:text-zinc-400">
-                      {driver.licenseCategory}
-                    </td>
-                    <td className="py-4 px-6">
-                      <span className={`inline-block ${expiryDetails.className}`}>
-                        {expiryDetails.label}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6 font-semibold text-slate-600 dark:text-zinc-400 flex items-center gap-1.5 mt-2">
-                      <Phone className="h-3.5 w-3.5 text-slate-400" />
-                      {driver.contactNumber}
-                    </td>
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-1.5 font-bold">
-                        <Award className={`h-4 w-4 ${driver.tripCompletionRate >= 90 ? "text-emerald-500" : driver.tripCompletionRate >= 80 ? "text-amber-500" : "text-rose-500"}`} />
-                        <span className="text-slate-900 dark:text-zinc-200">{driver.tripCompletionRate}</span>
+                  <tr
+                    key={d.id}
+                    onClick={() => { setSelected(d); setDrawerMode("detail"); }}
+                    className="hover:bg-[var(--to-surface-hover)] transition-colors cursor-pointer"
+                  >
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-2.5">
+                        <div className="h-7.5 w-7.5 rounded-[5px] bg-[var(--to-surface-elevated)] border border-[var(--to-border-strong)] font-display font-bold text-[11px] flex items-center justify-center shrink-0 text-[var(--to-text)]">
+                          {initials}
+                        </div>
+                        <span className="font-semibold text-[var(--to-text)] whitespace-nowrap">{d.name}</span>
                       </div>
                     </td>
-                    <td className="py-4 px-6">
-                      <span className={`text-[9px] px-2.5 py-0.5 rounded-full font-extrabold uppercase tracking-wide border ${getStatusBadge(driver.activeStatus)}`}>
-                        {driver.activeStatus}
+                    <td className="py-3 px-4 font-mono-tech whitespace-nowrap">
+                      <span className="text-[var(--to-text)]">{d.licenseNumber}</span>
+                      <span
+                        className={`ml-2 px-1.5 py-0.5 text-[9.5px] rounded-[3px] border font-bold ${
+                          d.licenseCategory === "HMV"
+                            ? "border-[var(--to-cyan)]/40 text-[var(--to-cyan)] bg-[var(--to-cyan-soft)]"
+                            : "border-[var(--to-border-strong)] text-[var(--to-text-muted)]"
+                        }`}
+                      >
+                        {d.licenseCategory}
                       </span>
                     </td>
-                    <td className="py-4 px-6 text-right space-x-2">
-                      <button
-                        onClick={() => {
-                          setSelectedDriver(driver);
-                          setFormError(null);
-                          setEditOpen(true);
+                    <td className="py-3 px-4 font-mono-tech whitespace-nowrap">
+                      {c.expired ? (
+                        <span className="text-[var(--to-red)] font-semibold">
+                          Expired ({Math.abs(c.daysLeft)}d ago)
+                        </span>
+                      ) : c.expiringSoon ? (
+                        <span className="text-[var(--to-amber)] font-semibold">
+                          {c.daysLeft}d left
+                        </span>
+                      ) : (
+                        <span className="text-[var(--to-text-muted)]">
+                          {new Date(d.licenseExpiry).toLocaleDateString("en-IN")}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 font-mono-tech text-[var(--to-text-muted)] whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1">
+                        <Phone className="h-3 w-3" />
+                        {maskContacts ? maskPhoneNumber(d.contactNumber) : d.contactNumber}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 font-mono-tech font-bold tabular-nums">
+                      <span
+                        style={{
+                          color:
+                            d.tripCompletionRate >= 92
+                              ? "var(--to-accent-text)"
+                              : d.tripCompletionRate >= 85
+                              ? "var(--to-amber)"
+                              : "var(--to-red)",
                         }}
-                        className="p-1.5 rounded-lg bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 border border-slate-200 dark:border-zinc-700 transition-colors"
-                        title="Edit Driver"
                       >
-                        <Edit2 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        onClick={() => {
-                          setSelectedDriver(driver);
-                          setDeleteOpen(true);
-                        }}
-                        className="p-1.5 rounded-lg bg-rose-50/50 hover:bg-rose-100 dark:bg-rose-500/5 dark:hover:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 text-rose-500 hover:text-rose-600 transition-colors"
-                        title="Delete Driver"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                        {d.tripCompletionRate}/100
+                      </span>
+                    </td>
+                    <td className="py-3 px-4">
+                      <StatusBadge status={d.activeStatus} />
+                    </td>
+                    <td className="py-3 px-4">
+                      {c.eligible ? (
+                        <StatusBadge status="Eligible" />
+                      ) : (
+                        <div className="flex flex-col gap-0.5">
+                          <StatusBadge status="Blocked" />
+                          <span className="font-mono-tech text-[10px] text-[var(--to-text-muted)]">
+                            {c.blockReason}
+                          </span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => { setSelected(d); setFormError(null); setDrawerMode("edit"); }}
+                          className="p-1.5 rounded-[4px] border border-[var(--to-border)] text-[var(--to-text-muted)] hover:text-[var(--to-accent-text)] cursor-pointer"
+                          title="Edit Driver"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
               })}
-              {paginatedDrivers.length === 0 && (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400 dark:text-zinc-500">
-                    No drivers registered.
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
         </div>
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="p-4 border-t border-slate-200 dark:border-[#1E293B] flex items-center justify-between bg-slate-50/50 dark:bg-zinc-900/10">
-            <span className="text-[10px] font-bold text-slate-400 dark:text-zinc-500 uppercase tracking-wide">
-              Showing page {currentPage} of {totalPages} ({filteredDrivers.length} drivers)
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                disabled={currentPage === 1}
-                onClick={() => handlePageChange(currentPage - 1)}
-                className="h-8 w-8 rounded-lg border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-500 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-zinc-800"
-              >
-                <ChevronLeft className="h-4 w-4" />
+        <div className="px-4 py-2.5 border-t border-[var(--to-border)] bg-[var(--to-bg-subtle)] flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono-tech text-[10px] text-[var(--to-text-subtle)]">
+            *Recorded score is a manually entered operator metric stored in the database — not an AI prediction.
+          </span>
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1.5 font-mono-tech text-[11px]">
+              <span className="text-[var(--to-text-muted)] mr-1">
+                {safePage} / {totalPages}
+              </span>
+              <button type="button" disabled={safePage === 1} onClick={() => setPage((p) => p - 1)} className="panel h-7 w-7 rounded-[4px] flex items-center justify-center disabled:opacity-40 cursor-pointer">
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
-              <button
-                disabled={currentPage === totalPages}
-                onClick={() => handlePageChange(currentPage + 1)}
-                className="h-8 w-8 rounded-lg border border-slate-200 dark:border-zinc-800 flex items-center justify-center text-slate-500 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-zinc-800"
-              >
-                <ChevronRight className="h-4 w-4" />
+              <button type="button" disabled={safePage === totalPages} onClick={() => setPage((p) => p + 1)} className="panel h-7 w-7 rounded-[4px] flex items-center justify-center disabled:opacity-40 cursor-pointer">
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* ADD DRIVER DIALOG MODAL */}
-      {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setAddOpen(false)}></div>
-          <div className="relative w-full max-w-md bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl shadow-xl overflow-hidden animate-slide-in">
-            <form onSubmit={handleAddSubmit}>
-              <div className="p-6 border-b border-slate-200 dark:border-[#1E293B] flex justify-between items-center bg-slate-50/50 dark:bg-zinc-950/20">
+      {/* DRIVER DETAIL DRAWER */}
+      {drawerMode === "detail" && selected && (() => {
+        const c = getCompliance(selected);
+        return (
+          <div className="fixed inset-0 z-50 flex justify-end bg-[#080D11]/70 backdrop-blur-xs">
+            <div className="absolute inset-0" onClick={() => setDrawerMode("none")} />
+            <div className="relative w-full max-w-md bg-[var(--to-surface)] border-l border-[var(--to-border-strong)] h-full flex flex-col animate-drawer-in">
+              <div className="px-5 py-4 border-b border-[var(--to-border)] flex items-center justify-between bg-[var(--to-surface-elevated)]">
                 <div>
-                  <h3 className="text-base font-black text-slate-900 dark:text-zinc-50">Register New Driver</h3>
-                  <p className="text-xs text-slate-400">Add an operator to the driver registry</p>
+                  <h3 className="font-display text-base font-bold text-[var(--to-text)]">{selected.name}</h3>
+                  <p className="font-mono-tech text-[11px] text-[var(--to-text-muted)] mt-0.5">
+                    {selected.licenseCategory} · {selected.licenseNumber}
+                  </p>
                 </div>
-                <button type="button" onClick={() => setAddOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400">
-                  <X className="h-5 w-5" />
-                </button>
+                <button type="button" onClick={() => setDrawerMode("none")} className="p-1 text-[var(--to-text-muted)] cursor-pointer"><X className="h-5 w-5" /></button>
               </div>
 
-              <div className="p-6 space-y-4 max-h-[60vh] overflow-y-auto">
-                {formError && (
-                  <div className="p-3 bg-rose-50 dark:bg-rose-500/5 border border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400 rounded-xl text-xs font-semibold flex items-center gap-2">
-                    <AlertCircle className="h-4.5 w-4.5" />
-                    {formError}
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="panel-elevated rounded-[6px] p-3">
+                    <p className="font-mono-tech text-[9.5px] uppercase text-[var(--to-text-muted)] mb-1">Duty Status</p>
+                    <StatusBadge status={selected.activeStatus} size="md" />
                   </div>
-                )}
-
-                {/* Name */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Driver Name</label>
-                  <input
-                    type="text"
-                    name="name"
-                    required
-                    placeholder="Suresh Kumar"
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* License Number */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">License Number</label>
-                  <input
-                    type="text"
-                    name="licenseNumber"
-                    required
-                    placeholder="DL-12345"
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-bold uppercase"
-                  />
-                </div>
-
-                {/* Category */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">License Category</label>
-                  <select
-                    name="licenseCategory"
-                    required
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                  >
-                    <option value="LMV">LMV (Light Vehicles)</option>
-                    <option value="HMV">HMV (Heavy Trucks)</option>
-                  </select>
-                </div>
-
-                {/* License Expiry */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">License Expiry Date</label>
-                  <input
-                    type="date"
-                    name="licenseExpiry"
-                    required
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* Contact Number */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Contact Number</label>
-                  <input
-                    type="text"
-                    name="contactNumber"
-                    required
-                    placeholder="98765xxxxx"
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* Safety Score */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Safety Score</label>
-                  <input
-                    type="number"
-                    name="safetyScore"
-                    required
-                    min="0"
-                    max="100"
-                    defaultValue="100"
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* Active Status */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Duty Status</label>
-                  <select
-                    name="activeStatus"
-                    required
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                  >
-                    <option value="Available">Available</option>
-                    <option value="On Trip">On Trip</option>
-                    <option value="Off Duty">Off Duty</option>
-                    <option value="Suspended">Suspended</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="p-6 border-t border-slate-200 dark:border-[#1E293B] bg-slate-50/50 dark:bg-zinc-950/20 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setAddOpen(false)}
-                  className="h-10 px-4 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="h-10 px-5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-colors shadow-md shadow-blue-600/10 cursor-pointer disabled:opacity-50"
-                >
-                  {isPending ? "Submitting..." : "Add Driver"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* EDIT DRIVER DIALOG MODAL */}
-      {editOpen && selectedDriver && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setEditOpen(false)}></div>
-          <div className="relative w-full max-w-md bg-white dark:bg-[#0B0F19] border border-slate-200 dark:border-[#1E293B] rounded-2xl shadow-xl overflow-hidden animate-slide-in">
-            <form onSubmit={handleEditSubmit}>
-              <div className="p-6 border-b border-slate-200 dark:border-[#1E293B] flex justify-between items-center bg-slate-50/50 dark:bg-zinc-950/20">
-                <div>
-                  <h3 className="text-base font-black text-slate-900 dark:text-zinc-50">Edit Driver</h3>
-                  <p className="text-xs text-slate-400">Modify details for: {selectedDriver.name}</p>
-                </div>
-                <button type="button" onClick={() => setEditOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-400">
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="p-6 space-y-4 max-h-[60vh] overflow-y-auto">
-                {formError && (
-                  <div className="p-3 bg-rose-50 dark:bg-rose-500/5 border border-rose-200 dark:border-rose-500/20 text-rose-600 dark:text-rose-400 rounded-xl text-xs font-semibold flex items-center gap-2">
-                    <AlertCircle className="h-4.5 w-4.5" />
-                    {formError}
+                  <div className="panel-elevated rounded-[6px] p-3">
+                    <p className="font-mono-tech text-[9.5px] uppercase text-[var(--to-text-muted)] mb-1">Dispatch Check</p>
+                    <StatusBadge status={c.eligible ? "Eligible" : "Blocked"} size="md" />
+                    {c.blockReason && (
+                      <p className="text-[10.5px] text-[var(--to-red)] mt-1 font-mono-tech">{c.blockReason}</p>
+                    )}
                   </div>
-                )}
-
-                {/* Name */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Driver Name</label>
-                  <input
-                    type="text"
-                    name="name"
-                    required
-                    defaultValue={selectedDriver.name}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
                 </div>
 
-                {/* License Number */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">License Number</label>
-                  <input
-                    type="text"
-                    name="licenseNumber"
-                    required
-                    defaultValue={selectedDriver.licenseNumber}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-bold uppercase"
-                  />
+                <div className="panel-elevated rounded-[6px] p-4 space-y-2 text-xs">
+                  <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
+                    <span className="text-[var(--to-text-muted)]">Licence Expiry</span>
+                    <span className="font-mono-tech font-semibold">{new Date(selected.licenseExpiry).toLocaleDateString("en-IN")}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
+                    <span className="text-[var(--to-text-muted)]">Contact</span>
+                    <span className="font-mono-tech">{maskContacts ? maskPhoneNumber(selected.contactNumber) : selected.contactNumber}</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span className="text-[var(--to-text-muted)]">Recorded Safety Score</span>
+                    <span className="font-mono-tech font-bold text-[var(--to-accent-text)]">{selected.tripCompletionRate}/100</span>
+                  </div>
                 </div>
 
-                {/* Category */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">License Category</label>
-                  <select
-                    name="licenseCategory"
-                    required
-                    defaultValue={selectedDriver.licenseCategory}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                  >
-                    <option value="LMV">LMV (Light Vehicles)</option>
-                    <option value="HMV">HMV (Heavy Trucks)</option>
-                  </select>
-                </div>
-
-                {/* License Expiry */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">License Expiry Date</label>
-                  <input
-                    type="date"
-                    name="licenseExpiry"
-                    required
-                    defaultValue={new Date(selectedDriver.licenseExpiry).toISOString().split("T")[0]}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* Contact Number */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Contact Number</label>
-                  <input
-                    type="text"
-                    name="contactNumber"
-                    required
-                    defaultValue={selectedDriver.contactNumber}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* Safety Score */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Safety Score</label>
-                  <input
-                    type="number"
-                    name="safetyScore"
-                    required
-                    min="0"
-                    max="100"
-                    defaultValue={selectedDriver.tripCompletionRate}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-950 dark:text-zinc-100 focus:outline-none focus:border-blue-500 transition-all font-semibold"
-                  />
-                </div>
-
-                {/* Active Status */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-black uppercase text-slate-600 dark:text-zinc-400 tracking-wider">Duty Status</label>
-                  <select
-                    name="activeStatus"
-                    required
-                    defaultValue={selectedDriver.activeStatus}
-                    className="w-full h-10 bg-slate-50 dark:bg-zinc-900/50 border border-slate-200 dark:border-[#1E293B] rounded-xl px-3 text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-blue-500 font-bold"
-                  >
-                    <option value="Available">Available</option>
-                    <option value="On Trip">On Trip</option>
-                    <option value="Off Duty">Off Duty</option>
-                    <option value="Suspended">Suspended</option>
-                  </select>
+                <div className="space-y-2">
+                  <p className="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--to-text-muted)]">
+                    Assigned Trip History ({selected.trips.length})
+                  </p>
+                  <div className="divide-y divide-[var(--to-border)] border border-[var(--to-border)] rounded-[6px] overflow-hidden">
+                    {selected.trips.length === 0 ? (
+                      <p className="p-3 text-xs text-[var(--to-text-subtle)]">No assigned trips.</p>
+                    ) : (
+                      selected.trips.map((t) => (
+                        <div key={t.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-[var(--to-surface-elevated)]">
+                          <div className="min-w-0">
+                            <span className="font-mono-tech font-bold mr-2">TR{String(t.id).padStart(3, "0")}</span>
+                            <span className="text-[var(--to-text-muted)] truncate">{t.source} → {t.destination}</span>
+                          </div>
+                          <StatusBadge status={t.status} normalizeTrip />
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className="p-6 border-t border-slate-200 dark:border-[#1E293B] bg-slate-50/50 dark:bg-zinc-950/20 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setEditOpen(false)}
-                  className="h-10 px-4 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="h-10 px-5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition-colors shadow-md shadow-blue-600/10 cursor-pointer disabled:opacity-50"
-                >
-                  {isPending ? "Saving..." : "Save Changes"}
-                </button>
-              </div>
-            </form>
+              {(canEdit || canSuspend || canDelete) && (
+                <div className="px-5 py-3.5 border-t border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex items-center gap-2">
+                  {canEdit && (
+                    <button type="button" onClick={() => { setFormError(null); setDrawerMode("edit"); }} className="btn-lime flex-1 h-9 rounded-[5px] text-xs font-display font-bold cursor-pointer">
+                      Edit Record
+                    </button>
+                  )}
+                  {canSuspend && (
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleToggleSuspend(selected, !c.suspended)}
+                      className={`h-9 px-3 rounded-[5px] border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                        c.suspended
+                          ? "border-[var(--to-accent-border)] text-[var(--to-accent-text)]"
+                          : "border-[var(--to-amber)]/40 text-[var(--to-amber)]"
+                      }`}
+                    >
+                      {c.suspended ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+                      {c.suspended ? "Reinstate" : "Suspend"}
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleDelete(selected)}
+                      className="h-9 px-2.5 rounded-[5px] border border-[var(--to-red)]/35 text-[var(--to-red)] cursor-pointer"
+                      title="Delete (only if zero trips)"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
-      {/* DELETE CONFIRMATION DIALOG MODAL */}
-      {deleteOpen && selectedDriver && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity" onClick={() => setDeleteOpen(false)}></div>
-          <div className="relative w-full max-w-sm bg-white dark:bg-[#121214] border border-slate-200 dark:border-zinc-800 rounded-2xl shadow-xl p-6 space-y-4 animate-slide-in">
-            <div className="flex items-start gap-3 text-rose-500">
-              <AlertCircle className="h-6 w-6 shrink-0 mt-0.5" />
+      {/* UNIFIED ADD / EDIT DRAWER */}
+      {(drawerMode === "add" || (drawerMode === "edit" && selected)) && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-[#080D11]/70 backdrop-blur-xs">
+          <div className="absolute inset-0" onClick={() => setDrawerMode("none")} />
+          <form
+            onSubmit={drawerMode === "add" ? handleAdd : handleEdit}
+            className="relative w-full max-w-md bg-[var(--to-surface)] border-l border-[var(--to-border-strong)] h-full flex flex-col animate-drawer-in"
+          >
+            <div className="px-5 py-4 border-b border-[var(--to-border)] flex items-center justify-between bg-[var(--to-surface-elevated)]">
               <div>
-                <h4 className="text-sm font-black text-slate-900 dark:text-zinc-150">Confirm Deletion</h4>
-                <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed mt-1">
-                  Are you sure you want to delete driver <strong className="font-extrabold text-slate-800 dark:text-zinc-300">{selectedDriver.name}</strong>?
-                  This will also remove their historical trips list. This action is permanent.
+                <p className="font-mono-tech text-[10px] uppercase text-[var(--to-accent-text)]">
+                  {drawerMode === "add" ? "New Personnel Record" : "Edit Driver"}
                 </p>
+                <h3 className="font-display text-sm font-bold text-[var(--to-text)]">
+                  {drawerMode === "add" ? "Register Driver" : selected?.name}
+                </h3>
+              </div>
+              <button type="button" onClick={() => setDrawerMode("none")} className="p-1 text-[var(--to-text-muted)] cursor-pointer"><X className="h-5 w-5" /></button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {formError && (
+                <div className="p-3 rounded-[5px] bg-[var(--to-red-soft)] border border-[var(--to-red)]/35 text-xs text-[var(--to-red)] flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Full Name</label>
+                <input name="name" required defaultValue={selected?.name || ""} placeholder="e.g. Suresh Raina" className={inputClass} />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Licence Number</label>
+                  <input name="licenseNumber" required defaultValue={selected?.licenseNumber || ""} placeholder="DL-12345" className={`${inputClass} font-mono-tech uppercase`} />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Licence Class</label>
+                  <select name="licenseCategory" defaultValue={selected?.licenseCategory || "LMV"} className={inputClass}>
+                    <option value="LMV">LMV (Light)</option>
+                    <option value="HMV">HMV (Heavy)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Licence Expiry Date</label>
+                <input
+                  name="licenseExpiry"
+                  type="date"
+                  required
+                  defaultValue={selected ? new Date(selected.licenseExpiry).toISOString().split("T")[0] : ""}
+                  className={inputClass}
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Contact Number</label>
+                <input name="contactNumber" required defaultValue={selected?.contactNumber || ""} placeholder="9876543210" className={`${inputClass} font-mono-tech`} />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Recorded Score (0–100)</label>
+                  <input name="safetyScore" type="number" min="0" max="100" required defaultValue={selected?.tripCompletionRate ?? 95} className={`${inputClass} font-mono-tech`} />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Duty Status</label>
+                  <select name="activeStatus" defaultValue={selected?.activeStatus || "Available"} className={inputClass}>
+                    <option value="Available">Available</option>
+                    {drawerMode === "edit" && selected?.activeStatus === "On Trip" && (
+                      <option value="On Trip">On Trip</option>
+                    )}
+                    <option value="Off Duty">Off Duty</option>
+                    <option value="Suspended">Suspended</option>
+                  </select>
+                </div>
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                onClick={() => setDeleteOpen(false)}
-                className="h-9 px-4 border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleDeleteConfirm}
-                disabled={isPending}
-                className="h-9 px-4 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {isPending ? "Deleting..." : "Delete Driver"}
+            <div className="px-5 py-3.5 border-t border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex justify-end gap-2">
+              <button type="button" onClick={() => setDrawerMode("none")} className="h-9 px-3.5 rounded-[5px] border border-[var(--to-border-strong)] text-xs cursor-pointer">Cancel</button>
+              <button type="submit" disabled={isPending} className="btn-lime h-9 px-4 rounded-[5px] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                {isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {drawerMode === "add" ? "Register Driver" : "Save Record"}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

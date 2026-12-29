@@ -2,112 +2,139 @@
 
 import { prisma } from "@/lib/db";
 import { revalidatePath } from "next/cache";
+import { requireRole } from "@/lib/auth";
+import { ACTIVE_TRIP_DB_STATUSES } from "@/lib/domain";
+import {
+  isFutureDate,
+  parseNonEmptyString,
+  parseNonNegativeNumber,
+  parsePositiveInt,
+  parseValidDate,
+} from "@/lib/validation";
 
 export interface MaintenanceActionState {
   success: boolean;
   error?: string;
 }
 
-export async function createMaintenanceLog(prevState: any, formData: FormData): Promise<MaintenanceActionState> {
-  const vehicleIdVal = formData.get("vehicleId")?.toString();
-  const description = formData.get("description")?.toString().trim();
-  const cost = parseFloat(formData.get("cost")?.toString() || "0");
-  const startDateVal = formData.get("startDate")?.toString();
+const MAINT_ROLES = ["Fleet Manager", "Dispatcher", "Safety Officer"] as const;
 
-  if (!vehicleIdVal || !description || isNaN(cost) || cost < 0) {
-    return { success: false, error: "Please provide a valid vehicle, description, and positive cost." };
+export async function createMaintenanceLog(
+  prevState: MaintenanceActionState | null,
+  formData: FormData
+): Promise<MaintenanceActionState> {
+  void prevState;
+  const auth = await requireRole([...MAINT_ROLES]);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const vehicleId = parsePositiveInt(formData.get("vehicleId"));
+  const description = parseNonEmptyString(formData.get("description"), 180);
+  const cost = parseNonNegativeNumber(formData.get("cost"));
+  const startDate = parseValidDate(formData.get("startDate")) || new Date();
+
+  if (vehicleId === null || !description || cost === null) {
+    return { success: false, error: "Please select a vehicle, enter a repair description, and a non-negative cost." };
   }
-
-  const vehicleId = parseInt(vehicleIdVal);
-  const startDate = startDateVal ? new Date(startDateVal) : new Date();
-
-  // Block future dates
-  const today = new Date();
-  today.setHours(23, 59, 59, 999);
-  if (startDate > today) {
-    return { success: false, error: "Cannot schedule maintenance on a future date." };
+  if (isFutureDate(startDate)) {
+    return { success: false, error: "Start date cannot be in the future." };
   }
 
   try {
-    const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
-    if (!vehicle) {
-      return { success: false, error: "Vehicle not found." };
-    }
+    await prisma.$transaction(async (tx) => {
+      const vehicle = await tx.vehicle.findUnique({ where: { id: vehicleId } });
+      if (!vehicle) throw new Error("Vehicle not found.");
+      if (vehicle.status === "Retired") {
+        throw new Error("Retired vehicles cannot enter active maintenance.");
+      }
 
-    if (vehicle.status === "On Trip") {
-      return { success: false, error: "Cannot send vehicle to maintenance: it is currently on a trip." };
-    }
+      const activeTrip = await tx.trip.findFirst({
+        where: { vehicleId, status: { in: [...ACTIVE_TRIP_DB_STATUSES] } },
+      });
+      if (activeTrip || vehicle.status === "On Trip") {
+        throw new Error(
+          `Cannot send ${vehicle.registrationNumber} to maintenance while on an active trip${activeTrip ? ` (TR${String(activeTrip.id).padStart(3, "0")})` : ""}.`
+        );
+      }
 
-    // Atomic transaction: Create Log & Update Vehicle to 'In Shop'
-    await prisma.$transaction([
-      prisma.maintenanceLog.create({
+      await tx.maintenanceLog.create({
         data: {
           vehicleId,
           description,
           cost,
           startDate,
-          status: "Active", // Labeled Active (means scheduled / in shop)
+          status: "Active",
         },
-      }),
-      prisma.vehicle.update({
+      });
+
+      await tx.vehicle.update({
         where: { id: vehicleId },
         data: { status: "In Shop" },
-      }),
-    ]);
+      });
+    });
 
     revalidatePath("/maintenance");
     revalidatePath("/fleet");
     revalidatePath("/dashboard");
+    revalidatePath("/expenses");
+    revalidatePath("/analytics");
     return { success: true };
   } catch (error) {
-    console.error("Failed to create maintenance log:", error);
-    return { success: false, error: "Database error occurred." };
+    const msg = error instanceof Error ? error.message : "Database error occurred.";
+    return { success: false, error: msg };
   }
 }
 
 export async function completeMaintenanceLog(logId: number): Promise<MaintenanceActionState> {
+  const auth = await requireRole([...MAINT_ROLES]);
+  if (!auth.ok) return { success: false, error: auth.error };
+
   try {
-    const log = await prisma.maintenanceLog.findUnique({
-      where: { id: logId },
-      include: { vehicle: true },
-    });
+    await prisma.$transaction(async (tx) => {
+      const log = await tx.maintenanceLog.findUnique({
+        where: { id: logId },
+        include: { vehicle: true },
+      });
+      if (!log) throw new Error("Maintenance ticket not found.");
+      if (log.status === "Completed") throw new Error("Maintenance ticket is already completed.");
 
-    if (!log) {
-      return { success: false, error: "Maintenance log not found." };
-    }
-
-    // Atomic transaction: Complete Log & Reset Vehicle to 'Available' (unless retired)
-    const nextVehicleStatus = log.vehicle.status === "Retired" ? "Retired" : "Available";
-
-    await prisma.$transaction([
-      prisma.maintenanceLog.update({
+      await tx.maintenanceLog.update({
         where: { id: logId },
         data: {
           status: "Completed",
           endDate: new Date(),
         },
-      }),
-      prisma.vehicle.update({
+      });
+
+      // Only release vehicle to Available when NO other active maintenance tickets remain
+      const remainingActive = await tx.maintenanceLog.count({
+        where: { vehicleId: log.vehicleId, status: "Active", id: { not: logId } },
+      });
+
+      const nextStatus =
+        log.vehicle.status === "Retired"
+          ? "Retired"
+          : remainingActive > 0
+          ? "In Shop"
+          : "Available";
+
+      await tx.vehicle.update({
         where: { id: log.vehicleId },
-        data: { status: nextVehicleStatus },
-      }),
-      // Auto log maintenance linked expense to keep track of financial reports
-      prisma.expense.create({
-        data: {
-          tripId: 1, // Default link or mock
-          maintenanceLinked: log.cost,
-          total: log.cost,
-        },
-      }),
-    ]);
+        data: { status: nextStatus },
+      });
+
+      // Note: Previously this inserted a duplicate Expense with hardcoded tripId: 1.
+      // Maintenance totals are read directly from MaintenanceLog to prevent double-counting.
+    });
 
     revalidatePath("/maintenance");
     revalidatePath("/fleet");
     revalidatePath("/dashboard");
+    revalidatePath("/expenses");
+    revalidatePath("/analytics");
     return { success: true };
   } catch (error) {
-    console.error("Failed to complete maintenance log:", error);
-    return { success: false, error: "Database error occurred." };
+    const msg = error instanceof Error ? error.message : "Database error occurred.";
+    return { success: false, error: msg };
   }
 }
 
@@ -115,21 +142,39 @@ export async function updateMaintenanceStatus(
   logId: number,
   nextStatus: string
 ): Promise<MaintenanceActionState> {
+  const auth = await requireRole([...MAINT_ROLES]);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  if (nextStatus === "Completed") {
+    return completeMaintenanceLog(logId);
+  }
+
   try {
-    if (nextStatus === "Completed") {
-      return await completeMaintenanceLog(logId);
+    const log = await prisma.maintenanceLog.findUnique({ where: { id: logId } });
+    if (!log) return { success: false, error: "Maintenance ticket not found." };
+    if (log.status === "Completed") {
+      return { success: false, error: "Completed maintenance tickets cannot be reopened directly." };
     }
 
-    // Simple status change
+    // Move "Scheduled" -> "In Progress" inside the DB's Active state cleanly
+    const normalizedDescription =
+      nextStatus === "In Progress"
+        ? log.description.replace(/scheduled/gi, "Active Repair").replace(/inspect/gi, "Service")
+        : log.description;
+
     await prisma.maintenanceLog.update({
       where: { id: logId },
-      data: { status: nextStatus },
+      data: {
+        status: "Active",
+        description: normalizedDescription,
+      },
     });
 
     revalidatePath("/maintenance");
+    revalidatePath("/dashboard");
     return { success: true };
   } catch (error) {
-    console.error("Failed to update status:", error);
+    console.error("Failed to update maintenance status:", error);
     return { success: false, error: "Database error occurred." };
   }
 }

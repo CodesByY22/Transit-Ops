@@ -2,34 +2,58 @@
 
 import { prisma } from "@/lib/db";
 import { revalidatePath } from "next/cache";
+import { requireRole } from "@/lib/auth";
+import { ACTIVE_TRIP_DB_STATUSES } from "@/lib/domain";
+import {
+  isValidRegion,
+  isValidVehicleStatus,
+  isValidVehicleType,
+  parseNonEmptyString,
+  parseNonNegativeNumber,
+  parsePositiveNumber,
+} from "@/lib/validation";
 
 export interface FleetActionState {
   success: boolean;
   error?: string;
 }
 
-export async function createVehicle(prevState: any, formData: FormData): Promise<FleetActionState> {
-  const registrationNumber = formData.get("registrationNumber")?.toString().trim().toUpperCase();
-  const model = formData.get("model")?.toString().trim();
-  const type = formData.get("type")?.toString().trim();
-  const maxCapacity = parseFloat(formData.get("maxCapacity")?.toString() || "0");
-  const odometer = parseFloat(formData.get("odometer")?.toString() || "0");
-  const acquisitionCost = parseFloat(formData.get("acquisitionCost")?.toString() || "0");
-  const status = formData.get("status")?.toString() || "Available";
-  const region = formData.get("region")?.toString() || "West";
+const FLEET_WRITE_ROLES = ["Fleet Manager", "Dispatcher", "Safety Officer"] as const;
 
-  if (!registrationNumber || !model || !type || maxCapacity <= 0 || odometer < 0 || acquisitionCost <= 0) {
-    return { success: false, error: "Please fill out all fields with valid numbers." };
+export async function createVehicle(
+  prevState: FleetActionState | null,
+  formData: FormData
+): Promise<FleetActionState> {
+  void prevState;
+  const auth = await requireRole([...FLEET_WRITE_ROLES]);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const registrationNumber = parseNonEmptyString(formData.get("registrationNumber"), 24)?.toUpperCase();
+  const model = parseNonEmptyString(formData.get("model"), 80);
+  const type = parseNonEmptyString(formData.get("type"), 32);
+  const maxCapacity = parsePositiveNumber(formData.get("maxCapacity"));
+  const odometer = parseNonNegativeNumber(formData.get("odometer"));
+  const acquisitionCost = parsePositiveNumber(formData.get("acquisitionCost"));
+  const status = parseNonEmptyString(formData.get("status"), 24) || "Available";
+  const region = parseNonEmptyString(formData.get("region"), 24) || "West";
+
+  if (!registrationNumber || !model || !type || maxCapacity === null || odometer === null || acquisitionCost === null) {
+    return { success: false, error: "Please complete all fields with valid positive values." };
+  }
+  if (!isValidVehicleType(type)) {
+    return { success: false, error: "Vehicle type must be Van, Truck, or Mini." };
+  }
+  if (!isValidVehicleStatus(status) || status === "On Trip") {
+    return { success: false, error: "New vehicles cannot be manually created as 'On Trip'." };
+  }
+  if (!isValidRegion(region)) {
+    return { success: false, error: "Region must be North, South, East, or West." };
   }
 
   try {
-    // Check uniqueness
-    const existing = await prisma.vehicle.findUnique({
-      where: { registrationNumber },
-    });
-
+    const existing = await prisma.vehicle.findUnique({ where: { registrationNumber } });
     if (existing) {
-      return { success: false, error: `Vehicle with registration number ${registrationNumber} already exists.` };
+      return { success: false, error: `Vehicle ${registrationNumber} is already registered.` };
     }
 
     await prisma.vehicle.create({
@@ -47,38 +71,71 @@ export async function createVehicle(prevState: any, formData: FormData): Promise
 
     revalidatePath("/fleet");
     revalidatePath("/dashboard");
+    revalidatePath("/trips");
     return { success: true };
   } catch (error) {
     console.error("Failed to create vehicle:", error);
-    return { success: false, error: "Database error occurred." };
+    return { success: false, error: "Database error occurred while registering vehicle." };
   }
 }
 
 export async function updateVehicle(id: number, formData: FormData): Promise<FleetActionState> {
-  const registrationNumber = formData.get("registrationNumber")?.toString().trim().toUpperCase();
-  const model = formData.get("model")?.toString().trim();
-  const type = formData.get("type")?.toString().trim();
-  const maxCapacity = parseFloat(formData.get("maxCapacity")?.toString() || "0");
-  const odometer = parseFloat(formData.get("odometer")?.toString() || "0");
-  const acquisitionCost = parseFloat(formData.get("acquisitionCost")?.toString() || "0");
-  const status = formData.get("status")?.toString() || "Available";
-  const region = formData.get("region")?.toString() || "West";
+  const auth = await requireRole([...FLEET_WRITE_ROLES]);
+  if (!auth.ok) return { success: false, error: auth.error };
 
-  if (!registrationNumber || !model || !type || maxCapacity <= 0 || odometer < 0 || acquisitionCost <= 0) {
-    return { success: false, error: "Please fill out all fields with valid numbers." };
+  const registrationNumber = parseNonEmptyString(formData.get("registrationNumber"), 24)?.toUpperCase();
+  const model = parseNonEmptyString(formData.get("model"), 80);
+  const type = parseNonEmptyString(formData.get("type"), 32);
+  const maxCapacity = parsePositiveNumber(formData.get("maxCapacity"));
+  const odometer = parseNonNegativeNumber(formData.get("odometer"));
+  const acquisitionCost = parsePositiveNumber(formData.get("acquisitionCost"));
+  const status = parseNonEmptyString(formData.get("status"), 24) || "Available";
+  const region = parseNonEmptyString(formData.get("region"), 24) || "West";
+
+  if (!registrationNumber || !model || !type || maxCapacity === null || odometer === null || acquisitionCost === null) {
+    return { success: false, error: "Please complete all fields with valid positive values." };
+  }
+  if (!isValidVehicleType(type) || !isValidVehicleStatus(status) || !isValidRegion(region)) {
+    return { success: false, error: "Invalid vehicle type, status, or region." };
   }
 
   try {
-    // Check uniqueness excluding current vehicle
-    const existing = await prisma.vehicle.findFirst({
-      where: {
-        registrationNumber,
-        id: { not: id },
-      },
-    });
+    const current = await prisma.vehicle.findUnique({ where: { id } });
+    if (!current) return { success: false, error: "Vehicle not found." };
 
-    if (existing) {
-      return { success: false, error: `Vehicle with registration number ${registrationNumber} already exists.` };
+    const duplicate = await prisma.vehicle.findFirst({
+      where: { registrationNumber, id: { not: id } },
+    });
+    if (duplicate) {
+      return { success: false, error: `Registration ${registrationNumber} is already in use.` };
+    }
+
+    // Prevent manual status overrides that conflict with live trip or maintenance records
+    if (status !== current.status) {
+      const activeTrip = await prisma.trip.findFirst({
+        where: { vehicleId: id, status: { in: [...ACTIVE_TRIP_DB_STATUSES] } },
+      });
+      if (activeTrip && (status === "Available" || status === "In Shop" || status === "Retired")) {
+        return {
+          success: false,
+          error: `Cannot mark vehicle as ${status} while assigned to active trip TR${String(activeTrip.id).padStart(3, "0")}.`,
+        };
+      }
+      const activeMaint = await prisma.maintenanceLog.findFirst({
+        where: { vehicleId: id, status: "Active" },
+      });
+      if (activeMaint && status === "Available") {
+        return {
+          success: false,
+          error: "Cannot mark vehicle Available while an active maintenance ticket is open.",
+        };
+      }
+      if (status === "On Trip" && !activeTrip) {
+        return {
+          success: false,
+          error: "Vehicle status 'On Trip' is managed automatically by Trip Dispatch.",
+        };
+      }
     }
 
     await prisma.vehicle.update({
@@ -97,40 +154,70 @@ export async function updateVehicle(id: number, formData: FormData): Promise<Fle
 
     revalidatePath("/fleet");
     revalidatePath("/dashboard");
+    revalidatePath("/trips");
     return { success: true };
   } catch (error) {
     console.error("Failed to update vehicle:", error);
-    return { success: false, error: "Database error occurred." };
+    return { success: false, error: "Database error occurred while updating vehicle." };
+  }
+}
+
+export async function retireVehicle(id: number): Promise<FleetActionState> {
+  const auth = await requireRole([...FLEET_WRITE_ROLES]);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  try {
+    const activeTrip = await prisma.trip.findFirst({
+      where: { vehicleId: id, status: { in: [...ACTIVE_TRIP_DB_STATUSES] } },
+    });
+    if (activeTrip) {
+      return {
+        success: false,
+        error: `Cannot retire vehicle while assigned to active trip TR${String(activeTrip.id).padStart(3, "0")}.`,
+      };
+    }
+
+    await prisma.vehicle.update({
+      where: { id },
+      data: { status: "Retired" },
+    });
+
+    revalidatePath("/fleet");
+    revalidatePath("/dashboard");
+    revalidatePath("/trips");
+    return { success: true };
+  } catch (error) {
+    console.error("Failed to retire vehicle:", error);
+    return { success: false, error: "Database error occurred while retiring vehicle." };
   }
 }
 
 export async function deleteVehicle(id: number): Promise<FleetActionState> {
-  try {
-    // Check if vehicle is assigned to active trips
-    const activeTrips = await prisma.trip.findFirst({
-      where: {
-        vehicleId: id,
-        status: { in: ["On Trip", "Dispatched"] },
-      },
-    });
+  const auth = await requireRole(["Fleet Manager"]);
+  if (!auth.ok) return { success: false, error: auth.error };
 
-    if (activeTrips) {
-      return { success: false, error: "Cannot delete vehicle with active trips." };
+  try {
+    const [tripCount, maintCount, fuelCount] = await Promise.all([
+      prisma.trip.count({ where: { vehicleId: id } }),
+      prisma.maintenanceLog.count({ where: { vehicleId: id } }),
+      prisma.fuelLog.count({ where: { vehicleId: id } }),
+    ]);
+
+    if (tripCount > 0 || maintCount > 0 || fuelCount > 0) {
+      return {
+        success: false,
+        error: `Historical records exist (${tripCount} trips, ${maintCount} service logs, ${fuelCount} fuel logs). Use 'Retire Vehicle' instead to preserve audit history.`,
+      };
     }
 
-    // Cascade delete logs first if needed, or simply delete.
-    // In our schema, trips, maintenance, and fuel have FKs. Let's disconnect or delete them.
-    await prisma.expense.deleteMany({ where: { trip: { vehicleId: id } } });
-    await prisma.trip.deleteMany({ where: { vehicleId: id } });
-    await prisma.maintenanceLog.deleteMany({ where: { vehicleId: id } });
-    await prisma.fuelLog.deleteMany({ where: { vehicleId: id } });
     await prisma.vehicle.delete({ where: { id } });
 
     revalidatePath("/fleet");
     revalidatePath("/dashboard");
+    revalidatePath("/trips");
     return { success: true };
   } catch (error) {
     console.error("Failed to delete vehicle:", error);
-    return { success: false, error: "Database error occurred." };
+    return { success: false, error: "Database error occurred while deleting vehicle." };
   }
 }

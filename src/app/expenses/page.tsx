@@ -1,73 +1,67 @@
 import React from "react";
 import { prisma } from "@/lib/db";
+import { getVerifiedSession } from "@/lib/auth";
 import SidebarLayout from "@/components/SidebarLayout";
 import ExpensesClient from "./ExpensesClient";
 
-export const revalidate = 0; // Prevent caching to guarantee real-time financial auditing
+export const revalidate = 0;
 
 export default async function ExpensesPage() {
-  // Query fuel logs with vehicle details
-  const fuelLogs = await prisma.fuelLog.findMany({
-    include: {
-      vehicle: true,
-    },
-    orderBy: {
-      date: "desc",
-    },
-  });
+  const [session, fuelLogs, expenses, maintenanceLogs, vehicles, trips, settings] =
+    await Promise.all([
+      getVerifiedSession(),
+      prisma.fuelLog.findMany({
+        include: { vehicle: true },
+        orderBy: { date: "desc" },
+      }),
+      prisma.expense.findMany({
+        include: { trip: { include: { vehicle: true } } },
+        orderBy: { date: "desc" },
+      }),
+      prisma.maintenanceLog.findMany({
+        include: { vehicle: true },
+        orderBy: { startDate: "desc" },
+      }),
+      prisma.vehicle.findMany({ orderBy: { registrationNumber: "asc" } }),
+      prisma.trip.findMany({ orderBy: { id: "desc" } }),
+      prisma.settings.findFirst(),
+    ]);
 
-  // Query expenses with trip and vehicle details
-  const expenses = await prisma.expense.findMany({
-    include: {
-      trip: {
-        include: {
-          vehicle: true,
-        },
-      },
-    },
-    orderBy: {
-      date: "desc",
-    },
-  });
+  // Accurate, NON-double-counted fleet totals:
+  // Maintenance comes exclusively from MaintenanceLog (never adding Expense.maintenanceLinked on top!).
+  const fuelTotal = fuelLogs.reduce((s, l) => s + l.cost, 0);
+  const fuelLitersTotal = fuelLogs.reduce((s, l) => s + l.liters, 0);
+  const maintenanceTotal = maintenanceLogs.reduce((s, l) => s + l.cost, 0);
+  const tollAndMiscTotal = expenses.reduce((s, e) => s + e.toll + e.other, 0);
 
-  // Query vehicles for selector
-  const vehicles = await prisma.vehicle.findMany({
-    orderBy: {
-      registrationNumber: "asc",
-    },
-  });
-
-  // Query trips for selector
-  const trips = await prisma.trip.findMany({
-    orderBy: {
-      id: "desc",
-    },
-  });
-
-  // Query all maintenance logs to calculate total maintenance cost
-  const maintenanceLogs = await prisma.maintenanceLog.findMany();
-
-  // Compute aggregate totals
-  const fuelTotal = fuelLogs.reduce((sum, log) => sum + log.cost, 0);
-  const maintenanceTotal = maintenanceLogs.reduce((sum, log) => sum + log.cost, 0);
-  const otherTotal = expenses.reduce((sum, exp) => sum + exp.toll + exp.other, 0);
-  const aggregateTotal = fuelTotal + maintenanceTotal + otherTotal;
-
-  const totals = {
-    fuel: fuelTotal,
-    maintenance: maintenanceTotal,
-    other: otherTotal,
-    total: aggregateTotal,
-  };
+  const canWrite = session
+    ? ["Fleet Manager", "Financial Analyst"].includes(session.role)
+    : false;
 
   return (
     <SidebarLayout activeTab="expenses">
       <ExpensesClient
-        fuelLogs={fuelLogs}
-        expenses={expenses}
+        fuelLogs={fuelLogs.map((f) => ({ ...f, date: f.date.toISOString() }))}
+        expenses={expenses.map((e) => ({ ...e, date: e.date.toISOString() }))}
+        maintenanceLogs={maintenanceLogs.map((m) => ({
+          id: m.id,
+          description: m.description,
+          cost: m.cost,
+          date: m.startDate.toISOString(),
+          vehicle: m.vehicle,
+          status: m.status,
+        }))}
         vehicles={vehicles}
         trips={trips}
-        totals={totals}
+        totals={{
+          fuel: fuelTotal,
+          liters: fuelLitersTotal,
+          maintenance: maintenanceTotal,
+          other: tollAndMiscTotal,
+          total: fuelTotal + maintenanceTotal + tollAndMiscTotal,
+        }}
+        currency={settings?.currency || "INR (Rs)"}
+        canWrite={canWrite}
       />
     </SidebarLayout>
   );
