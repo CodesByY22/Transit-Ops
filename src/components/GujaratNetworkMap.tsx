@@ -5,6 +5,15 @@ import Link from "next/link";
 import { ArrowRight, MapPin, Truck, User } from "lucide-react";
 import { normalizeTripStatus } from "@/lib/domain";
 import { findIndiaLocation } from "@/lib/india-locations";
+import {
+  GUJARAT_OUTLINE_PATH,
+  GUJARAT_VIEWBOX,
+  INDIA_OUTLINE_PATH,
+  INDIA_STATE_PATHS,
+  INDIA_VIEWBOX,
+  projectGujarat,
+  projectIndia,
+} from "@/lib/india-map-paths";
 import { StatusBadge } from "@/components/StatusBadge";
 
 export interface NetworkTripItem {
@@ -23,98 +32,37 @@ interface NodePoint {
   x: number;
   y: number;
   label: string;
-  hub?: boolean;
   isGujarat?: boolean;
 }
 
-// Accurate projection of real India lat/lng onto viewBox 0 0 680 390
-// Bounds: lat [7.5 .. 35.8], lng [67.0 .. 96.5]
-function projectIndia(lat: number, lng: number): { x: number; y: number } {
-  const minLng = 66.5;
-  const maxLng = 96.8;
-  const minLat = 7.2;
-  const maxLat = 36.2;
-  // Aspect-balanced horizontal box inside 680x390 centered nicely
-  const x = 148 + ((lng - minLng) / (maxLng - minLng)) * 384;
-  const y = 374 - ((lat - minLat) / (maxLat - minLat)) * 356;
-  return { x, y };
-}
-
-// Accurate projection of Gujarat lat/lng onto viewBox 0 0 680 360
-function projectGujarat(lat: number, lng: number): { x: number; y: number } {
-  const minLng = 68.1;
-  const maxLng = 74.6;
-  const minLat = 20.0;
-  const maxLat = 24.75;
-  const x = 48 + ((lng - minLng) / (maxLng - minLng)) * 584;
-  const y = 332 - ((lat - minLat) / (maxLat - minLat)) * 296;
-  return { x, y };
-}
-
-const INDIA_MAJOR_HUBS: { name: string; label: string; lat: number; lng: number; hq?: boolean }[] = [
-  { name: "New Delhi", label: "Delhi", lat: 28.6139, lng: 77.2090 },
-  { name: "Jaipur", label: "Jaipur", lat: 26.9124, lng: 75.7873 },
-  { name: "Gandhinagar", label: "Gandhinagar HQ", lat: 23.2156, lng: 72.6369, hq: true },
-  { name: "Mumbai", label: "Mumbai", lat: 19.0760, lng: 72.8777 },
-  { name: "Bengaluru", label: "Bengaluru", lat: 12.9716, lng: 77.5946 },
-  { name: "Hyderabad", label: "Hyderabad", lat: 17.3850, lng: 78.4867 },
-  { name: "Chennai", label: "Chennai", lat: 13.0827, lng: 80.2707 },
-  { name: "Kolkata", label: "Kolkata", lat: 22.5726, lng: 88.3639 },
-  { name: "Guwahati", label: "Guwahati", lat: 26.1445, lng: 91.7362 },
-  { name: "Kochi", label: "Kochi", lat: 9.9312, lng: 76.2673 },
-  { name: "Nagpur", label: "Nagpur", lat: 21.1458, lng: 79.0882 },
+// Quiet geometric reference dots only (NO static text labels to keep map ultra-clean!)
+const INDIA_REFERENCE_HUBS: { name: string; lat: number; lng: number; hq?: boolean }[] = [
+  { name: "New Delhi", lat: 28.6139, lng: 77.209 },
+  { name: "Jaipur", lat: 26.9124, lng: 75.7873 },
+  { name: "Gandhinagar", lat: 23.2156, lng: 72.6369, hq: true },
+  { name: "Mumbai", lat: 19.076, lng: 72.8777 },
+  { name: "Bengaluru", lat: 12.9716, lng: 77.5946 },
+  { name: "Hyderabad", lat: 17.385, lng: 78.4867 },
+  { name: "Chennai", lat: 13.0827, lng: 80.2707 },
+  { name: "Kolkata", lat: 22.5726, lng: 88.3639 },
+  { name: "Guwahati", lat: 26.1445, lng: 91.7362 },
+  { name: "Kochi", lat: 9.9312, lng: 76.2673 },
+  { name: "Nagpur", lat: 21.1458, lng: 79.0882 },
 ];
 
-const GUJARAT_MAJOR_HUBS: { label: string; lat: number; lng: number; hq?: boolean }[] = [
-  { label: "Bhuj", lat: 23.2420, lng: 69.6669 },
-  { label: "Rajkot", lat: 22.3039, lng: 70.8022 },
-  { label: "Gandhinagar HQ", lat: 23.2156, lng: 72.6369, hq: true },
-  { label: "Ahmedabad", lat: 23.0225, lng: 72.5714 },
-  { label: "Vadodara", lat: 22.3072, lng: 73.1812 },
-  { label: "Surat", lat: 21.1702, lng: 72.8311 },
-  { label: "Somnath", lat: 20.8880, lng: 70.4012 },
-  { label: "Bhavnagar", lat: 21.7645, lng: 72.1519 },
-  { label: "Dwarka", lat: 22.2442, lng: 68.9685 },
+const GUJARAT_REFERENCE_HUBS: { lat: number; lng: number; hq?: boolean }[] = [
+  { lat: 23.242, lng: 69.6669 },
+  { lat: 22.3039, lng: 70.8022 },
+  { lat: 23.2156, lng: 72.6369, hq: true },
+  { lat: 23.0225, lng: 72.5714 },
+  { lat: 22.3072, lng: 73.1812 },
+  { lat: 21.1702, lng: 72.8311 },
+  { lat: 20.888, lng: 70.4012 },
+  { lat: 21.7645, lng: 72.1519 },
+  { lat: 22.2442, lng: 68.9685 },
 ];
 
-// Clean stylized national India outline polygon (geographic lat/lng points projected accurately!)
-const INDIA_OUTLINE_LATLNG: [number, number][] = [
-  [35.4, 74.5], [34.5, 76.2], [35.2, 77.9], [34.1, 79.0], [32.6, 78.6],
-  [31.1, 78.8], [30.1, 80.5], [29.2, 80.0], [28.4, 81.2], [27.5, 83.2],
-  [26.7, 85.4], [26.6, 87.9], [27.9, 88.2], [27.2, 89.2], [26.9, 91.5],
-  [27.7, 93.4], [28.9, 95.3], [27.9, 96.4], [26.5, 95.2], [25.2, 94.6],
-  [23.7, 93.3], [22.1, 92.8], [23.6, 91.6], [24.2, 90.2], [25.1, 89.8],
-  [25.6, 88.9], [24.2, 88.4], [22.3, 89.0], [21.6, 87.4], [20.4, 86.7],
-  [19.1, 84.8], [17.7, 83.3], [15.9, 80.9], [13.1, 80.3], [10.4, 79.9],
-  [8.1, 77.5], [8.8, 76.5], [10.5, 76.1], [12.8, 74.8], [15.4, 73.8],
-  [18.9, 72.8], [20.3, 72.8], [21.6, 72.6], [21.4, 71.7], [20.7, 70.6],
-  [21.6, 69.5], [22.4, 68.9], [23.0, 69.1], [23.7, 68.5], [24.3, 70.8],
-  [26.0, 70.0], [27.6, 70.2], [29.4, 73.4], [31.5, 74.5], [33.1, 73.9],
-  [34.3, 73.8],
-];
-
-// Clean stylized Gujarat state outline polygon (geographic lat/lng points)
-const GUJARAT_OUTLINE_LATLNG: [number, number][] = [
-  [24.65, 71.15], [24.68, 72.42], [24.36, 73.32], [23.62, 73.58], [23.16, 74.08],
-  [22.72, 74.42], [22.05, 74.16], [21.46, 73.96], [20.92, 73.82], [20.22, 73.38],
-  [20.24, 72.78], [20.92, 72.82], [21.22, 72.62], [21.66, 72.58], [22.14, 72.34],
-  [21.74, 72.22], [21.18, 72.02], [20.72, 71.18], [20.84, 70.34], [21.64, 69.54],
-  [22.24, 68.92], [22.48, 69.92], [22.84, 70.28], [22.82, 69.62], [23.12, 68.56],
-  [23.82, 68.62], [24.18, 69.56], [24.35, 70.55],
-];
-
-function buildPath(coords: [number, number][], projector: (lat: number, lng: number) => { x: number; y: number }): string {
-  return (
-    coords
-      .map(([lat, lng], idx) => {
-        const p = projector(lat, lng);
-        return `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
-      })
-      .join(" ") + " Z"
-  );
-}
-
-const INDIA_BACKBONE_CORRIDORS: [string, string][] = [
+const INDIA_BACKBONE: [string, string][] = [
   ["New Delhi", "Jaipur"],
   ["Jaipur", "Gandhinagar"],
   ["Gandhinagar", "Mumbai"],
@@ -129,17 +77,21 @@ const INDIA_BACKBONE_CORRIDORS: [string, string][] = [
   ["Kolkata", "Guwahati"],
 ];
 
+function shortCityName(raw: string): string {
+  // Keep floating pill labels sleek & concise (e.g. "Somnath (Gir Somnath)" -> "Somnath")
+  return raw.split("(")[0].split(",")[0].trim();
+}
+
 function resolveTripPoint(name: string, mode: "india" | "gujarat", seed: number): NodePoint {
   const loc = findIndiaLocation(name);
   if (loc) {
     const p = mode === "india" ? projectIndia(loc.lat, loc.lng) : projectGujarat(loc.lat, loc.lng);
-    return { ...p, label: loc.name, isGujarat: loc.state === "Gujarat" };
+    return { ...p, label: shortCityName(loc.name), isGujarat: loc.state === "Gujarat" };
   }
-  // Deterministic safe fallback inside central map area
   const fallbackLat = mode === "india" ? 20.5 + ((seed * 37) % 10) : 22.1 + ((seed * 11) % 2) * 0.4;
   const fallbackLng = mode === "india" ? 74.5 + ((seed * 41) % 10) : 71.2 + ((seed * 13) % 2) * 0.7;
   const p = mode === "india" ? projectIndia(fallbackLat, fallbackLng) : projectGujarat(fallbackLat, fallbackLng);
-  return { ...p, label: name, isGujarat: mode === "gujarat" };
+  return { ...p, label: shortCityName(name), isGujarat: mode === "gujarat" };
 }
 
 function getStrokeColor(status: string): string {
@@ -158,6 +110,35 @@ function getStrokeColor(status: string): string {
   }
 }
 
+// Compute smart non-overlapping floating SVG pill position for an endpoint
+function computeLabelBox(
+  pt: NodePoint,
+  otherPt: NodePoint,
+  svgWidth: number,
+  svgHeight: number
+) {
+  const text = pt.label;
+  const boxW = Math.max(58, text.length * 6.4 + 20);
+  const boxH = 22;
+
+  // Push away horizontally from the opposite endpoint so labels never collide on short corridors
+  let placeLeft = pt.x < otherPt.x;
+  if (Math.abs(pt.x - otherPt.x) < 12) {
+    placeLeft = pt.x > svgWidth / 2;
+  }
+
+  let bx = placeLeft ? pt.x - boxW - 11 : pt.x + 11;
+  let by = pt.y - boxH / 2;
+
+  // Keep comfortably within SVG viewport edges
+  if (bx < 8) bx = pt.x + 11;
+  if (bx + boxW > svgWidth - 8) bx = pt.x - boxW - 11;
+  if (by < 8) by = 8;
+  if (by + boxH > svgHeight - 8) by = svgHeight - boxH - 8;
+
+  return { bx, by, boxW, boxH, text };
+}
+
 interface GujaratNetworkMapProps {
   trips: NetworkTripItem[];
   compact?: boolean;
@@ -165,21 +146,9 @@ interface GujaratNetworkMapProps {
 }
 
 export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: GujaratNetworkMapProps) {
-  // Automatically default to India view if any trip leaves Gujarat
-  const hasPanIndiaTrip = useMemo(
-    () =>
-      trips.some((t) => {
-        const s = findIndiaLocation(t.source);
-        const d = findIndiaLocation(t.destination);
-        return (s && s.state !== "Gujarat") || (d && d.state !== "Gujarat");
-      }),
-    [trips]
-  );
-
-  const [mapScope, setMapScope] = useState<"india" | "gujarat">(
-    hasPanIndiaTrip ? "india" : "india"
-  );
+  const [mapScope, setMapScope] = useState<"india" | "gujarat">("india");
   const [filterMode, setFilterMode] = useState<"active" | "all">("all");
+  const [hoveredId, setHoveredId] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(() => {
     const firstActive = trips.find((t) => {
       const s = normalizeTripStatus(t.status);
@@ -206,9 +175,15 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
     return pool;
   }, [trips, filterMode, mapScope]);
 
-  const selectedTrip = useMemo(
-    () => visibleTrips.find((t) => t.id === selectedId) ?? visibleTrips[0] ?? trips[0] ?? null,
-    [trips, selectedId, visibleTrips]
+  // Focused trip = hovered trip if hovering, otherwise selected/clicked trip
+  const focusedId = hoveredId ?? selectedId;
+  const focusedTrip = useMemo(
+    () =>
+      visibleTrips.find((t) => t.id === focusedId) ??
+      visibleTrips.find((t) => t.id === selectedId) ??
+      visibleTrips[0] ??
+      null,
+    [focusedId, selectedId, visibleTrips]
   );
 
   const activeCount = trips.filter((t) => {
@@ -216,9 +191,10 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
     return s === "In Transit" || s === "Dispatched";
   }).length;
 
-  const viewBox = mapScope === "india" ? "0 0 680 390" : "0 0 680 360";
-  const indiaPath = useMemo(() => buildPath(INDIA_OUTLINE_LATLNG, projectIndia), []);
-  const gujaratPath = useMemo(() => buildPath(GUJARAT_OUTLINE_LATLNG, projectGujarat), []);
+  const isIndia = mapScope === "india";
+  const viewBox = isIndia ? INDIA_VIEWBOX : GUJARAT_VIEWBOX;
+  const svgW = 680;
+  const svgH = isIndia ? 440 : 420;
 
   return (
     <div className="panel rounded-[8px] flex flex-col overflow-hidden h-full">
@@ -227,16 +203,14 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-display text-sm font-semibold text-[var(--to-text)]">
-              {mapScope === "india" ? "All-India Freight Corridor Map" : "Gujarat District Grid"}
+              {isIndia ? "All-India Freight Corridor Map" : "Gujarat District Grid"}
             </h3>
             <span className="font-mono-tech text-[9px] uppercase tracking-[0.1em] px-1.5 py-0.5 rounded-[3px] border border-[var(--to-border-strong)] text-[var(--to-text-muted)]">
-              Schematic · Not Live GPS
+              Survey of India · Schematic
             </span>
           </div>
           <p className="text-[11px] text-[var(--to-text-muted)] mt-0.5">
-            {mapScope === "india"
-              ? `National hub network plotting ${visibleTrips.length} route${visibleTrips.length === 1 ? "" : "s"} (${activeCount} active)`
-              : `Regional view of ${visibleTrips.length} Gujarat route${visibleTrips.length === 1 ? "" : "s"}`}
+            Hover or click any corridor to reveal both cities · {visibleTrips.length} route{visibleTrips.length === 1 ? "" : "s"} ({activeCount} active)
           </p>
         </div>
 
@@ -245,9 +219,12 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
           <div className="flex items-center gap-0.5 p-0.5 rounded-[5px] bg-[var(--to-bg)] border border-[var(--to-border)]">
             <button
               type="button"
-              onClick={() => setMapScope("india")}
+              onClick={() => {
+                setMapScope("india");
+                setHoveredId(null);
+              }}
               className={`px-2.5 py-1 text-[10px] font-mono-tech uppercase rounded-[3px] transition-colors cursor-pointer ${
-                mapScope === "india"
+                isIndia
                   ? "bg-[var(--to-cyan)] text-[#080D11] font-bold"
                   : "text-[var(--to-text-muted)] hover:text-[var(--to-text)]"
               }`}
@@ -256,9 +233,12 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
             </button>
             <button
               type="button"
-              onClick={() => setMapScope("gujarat")}
+              onClick={() => {
+                setMapScope("gujarat");
+                setHoveredId(null);
+              }}
               className={`px-2.5 py-1 text-[10px] font-mono-tech uppercase rounded-[3px] transition-colors cursor-pointer ${
-                mapScope === "gujarat"
+                !isIndia
                   ? "bg-[var(--to-cyan)] text-[#080D11] font-bold"
                   : "text-[var(--to-text-muted)] hover:text-[var(--to-text)]"
               }`}
@@ -296,179 +276,265 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
       </div>
 
       {/* SVG Map Surface */}
-      <div className="relative flex-1 bg-[var(--to-bg-subtle)] bg-highway-grid min-h-[260px] flex items-center justify-center overflow-hidden">
+      <div className="relative flex-1 bg-[var(--to-bg-subtle)] bg-highway-grid min-h-[290px] flex items-center justify-center overflow-hidden">
         <svg
           viewBox={viewBox}
-          className="w-full h-full max-h-[370px]"
+          className="w-full h-full max-h-[410px]"
           role="img"
-          aria-label={mapScope === "india" ? "All-India freight corridor map" : "Gujarat corridor map"}
+          aria-label={isIndia ? "Survey of India freight corridor map" : "Gujarat district map"}
         >
           <defs>
-            <radialGradient id="indiaGlow" cx="46%" cy="46%" r="54%">
+            <radialGradient id="indiaAmbient" cx="48%" cy="48%" r="52%">
               <stop offset="0%" stopColor="var(--to-cyan)" stopOpacity="0.14" />
-              <stop offset="100%" stopColor="var(--to-surface)" stopOpacity="0" />
+              <stop offset="100%" stopColor="var(--to-bg-subtle)" stopOpacity="0" />
             </radialGradient>
-            <linearGradient id="landFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--to-surface-elevated)" stopOpacity="0.92" />
-              <stop offset="100%" stopColor="var(--to-surface)" stopOpacity="0.88" />
+            <linearGradient id="landGrad" x1="0" y1="0" x2="0.2" y2="1">
+              <stop offset="0%" stopColor="var(--to-surface-elevated)" stopOpacity="0.96" />
+              <stop offset="100%" stopColor="var(--to-surface)" stopOpacity="0.94" />
             </linearGradient>
+            <filter id="routeGlow" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="2.5" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
           </defs>
 
-          {/* Subtle ambient radial halo behind map */}
-          <ellipse cx="340" cy="195" rx="250" ry="165" fill="url(#indiaGlow)" />
+          {/* Subtle ambient radial glow */}
+          <ellipse cx={svgW / 2} cy={svgH / 2} rx="250" ry="185" fill="url(#indiaAmbient)" />
 
-          {/* Geographic latitude / longitude reticle lines */}
-          <g stroke="var(--to-border)" strokeOpacity="0.45" strokeWidth="0.8" strokeDasharray="2 6">
-            <line x1="0" y1="100" x2="680" y2="100" />
-            <line x1="0" y1="195" x2="680" y2="195" />
-            <line x1="0" y1="290" x2="680" y2="290" />
-            <line x1="170" y1="0" x2="170" y2="390" />
-            <line x1="340" y1="0" x2="340" y2="390" />
-            <line x1="510" y1="0" x2="510" y2="390" />
-          </g>
-
-          {/* Landmass Outline */}
-          {mapScope === "india" ? (
-            <>
+          {/* Exact Geographic Landmass + Internal State Borders */}
+          {isIndia ? (
+            <g>
+              {/* Crisp Survey of India national fill */}
               <path
-                d={indiaPath}
-                fill="url(#landFill)"
+                d={INDIA_OUTLINE_PATH}
+                fill="url(#landGrad)"
                 stroke="var(--to-border-strong)"
-                strokeWidth="1.5"
+                strokeWidth="1.2"
                 strokeLinejoin="round"
               />
-              {/* Golden Quadrilateral / National Freight Backbone */}
-              <g stroke="var(--to-border-strong)" strokeOpacity="0.55" strokeWidth="1.1">
-                {INDIA_BACKBONE_CORRIDORS.map(([a, b]) => {
-                  const ca = INDIA_MAJOR_HUBS.find((h) => h.name === a);
-                  const cb = INDIA_MAJOR_HUBS.find((h) => h.name === b);
+              {/* Subtle internal Indian state boundaries */}
+              <g fill="none" stroke="var(--to-border-strong)" strokeWidth="0.55" strokeOpacity="0.48">
+                {INDIA_STATE_PATHS.map((st) => (
+                  <path
+                    key={st.name}
+                    d={st.d}
+                    fill={st.name === "Gujarat" ? "var(--to-accent-fill)" : "transparent"}
+                    fillOpacity={st.name === "Gujarat" ? 0.045 : 0}
+                  />
+                ))}
+              </g>
+              {/* Subtle National Backbone Mesh (no labels!) */}
+              <g stroke="var(--to-border-strong)" strokeOpacity="0.32" strokeWidth="0.85" strokeDasharray="2 5">
+                {INDIA_BACKBONE.map(([a, b]) => {
+                  const ca = INDIA_REFERENCE_HUBS.find((h) => h.name === a);
+                  const cb = INDIA_REFERENCE_HUBS.find((h) => h.name === b);
                   if (!ca || !cb) return null;
                   const pa = projectIndia(ca.lat, ca.lng);
                   const pb = projectIndia(cb.lat, cb.lng);
-                  return (
-                    <line
-                      key={`${a}-${b}`}
-                      x1={pa.x}
-                      y1={pa.y}
-                      x2={pb.x}
-                      y2={pb.y}
-                      strokeDasharray="3 4"
-                    />
-                  );
+                  return <line key={`${a}-${b}`} x1={pa.x} y1={pa.y} x2={pb.x} y2={pb.y} />;
                 })}
               </g>
-            </>
+              {/* Outer crisp border highlight on top of state seams */}
+              <path
+                d={INDIA_OUTLINE_PATH}
+                fill="none"
+                stroke="var(--to-cyan)"
+                strokeOpacity="0.32"
+                strokeWidth="1.1"
+                strokeLinejoin="round"
+              />
+            </g>
           ) : (
-            <path
-              d={gujaratPath}
-              fill="url(#landFill)"
-              stroke="var(--to-border-strong)"
-              strokeWidth="1.6"
-              strokeLinejoin="round"
-            />
+            <g>
+              <path
+                d={GUJARAT_OUTLINE_PATH}
+                fill="url(#landGrad)"
+                stroke="var(--to-cyan)"
+                strokeOpacity="0.45"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+            </g>
           )}
 
-          {/* Recorded / Planned Trip Route Arcs */}
+          {/* Subtle Reference Hub Dots (Zero Text Clutter!) */}
+          {(isIndia ? INDIA_REFERENCE_HUBS : GUJARAT_REFERENCE_HUBS).map((hub, i) => {
+            const p = isIndia ? projectIndia(hub.lat, hub.lng) : projectGujarat(hub.lat, hub.lng);
+            return (
+              <circle
+                key={i}
+                cx={p.x}
+                cy={p.y}
+                r={hub.hq ? 3 : 1.7}
+                fill={hub.hq ? "var(--to-accent-text)" : "var(--to-text-subtle)"}
+                fillOpacity={hub.hq ? 0.85 : 0.55}
+              />
+            );
+          })}
+
+          {/* Unfocused Route Arcs (Rendered underneath focused route) */}
           {visibleTrips.map((trip) => {
+            if (focusedTrip?.id === trip.id) return null;
             const from = resolveTripPoint(trip.source, mapScope, trip.id * 3);
             const to = resolveTripPoint(trip.destination, mapScope, trip.id * 5);
             const st = normalizeTripStatus(trip.status);
             const isActive = st === "In Transit" || st === "Dispatched";
-            const isSelected = selectedTrip?.id === trip.id;
             const stroke = getStrokeColor(trip.status);
-
+            const dist = Math.hypot(to.x - from.x, to.y - from.y);
             const mx = (from.x + to.x) / 2;
-            const my =
-              (from.y + to.y) / 2 -
-              Math.min(36, Math.max(8, Math.hypot(to.x - from.x, to.y - from.y) * 0.2));
+            const my = (from.y + to.y) / 2 - Math.min(44, Math.max(10, dist * 0.22));
             const d = `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
 
             return (
               <g
                 key={trip.id}
+                onMouseEnter={() => setHoveredId(trip.id)}
+                onMouseLeave={() => setHoveredId(null)}
                 onClick={() => {
                   setSelectedId(trip.id);
                   onSelectTrip?.(trip.id);
                 }}
-                className="cursor-pointer"
+                className="cursor-pointer transition-opacity duration-200"
               >
-                <path d={d} fill="none" stroke="transparent" strokeWidth="14" />
+                {/* Wide invisible hover target */}
+                <path d={d} fill="none" stroke="transparent" strokeWidth="16" />
                 <path
                   d={d}
                   fill="none"
                   stroke={stroke}
-                  strokeOpacity={isSelected ? 0.95 : isActive ? 0.78 : 0.28}
-                  strokeWidth={isSelected ? 2.8 : isActive ? 2 : 1.2}
+                  strokeOpacity={hoveredId !== null ? 0.16 : isActive ? 0.55 : 0.22}
+                  strokeWidth={isActive ? 1.7 : 1.1}
                   strokeDasharray={st === "Draft" ? "4 5" : undefined}
+                  className="transition-all duration-200"
                 />
-                {(isActive || isSelected) && (
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={isSelected ? "#FFFFFF" : stroke}
-                    strokeOpacity={isSelected ? 0.85 : 0.9}
-                    strokeWidth={isSelected ? 1.7 : 1.5}
-                    className="animate-route-dash"
+                {/* Tiny endpoint pins */}
+                <circle cx={from.x} cy={from.y} r="2.2" fill={stroke} fillOpacity={hoveredId !== null ? 0.25 : 0.65} />
+                <circle cx={to.x} cy={to.y} r="2.2" fill={stroke} fillOpacity={hoveredId !== null ? 0.25 : 0.65} />
+              </g>
+            );
+          })}
+
+          {/* Focused / Hovered Route Highlight with Smooth Animation & ONLY Its Two City Labels */}
+          {focusedTrip && (() => {
+            const from = resolveTripPoint(focusedTrip.source, mapScope, focusedTrip.id * 3);
+            const to = resolveTripPoint(focusedTrip.destination, mapScope, focusedTrip.id * 5);
+            const stroke = getStrokeColor(focusedTrip.status);
+            const dist = Math.hypot(to.x - from.x, to.y - from.y);
+            const mx = (from.x + to.x) / 2;
+            const my = (from.y + to.y) / 2 - Math.min(44, Math.max(10, dist * 0.22));
+            const d = `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
+
+            const fromBox = computeLabelBox(from, to, svgW, svgH);
+            const toBox = computeLabelBox(to, from, svgW, svgH);
+
+            return (
+              <g
+                key={`focused-${focusedTrip.id}`}
+                onMouseEnter={() => setHoveredId(focusedTrip.id)}
+                onMouseLeave={() => setHoveredId(null)}
+                onClick={() => {
+                  setSelectedId(focusedTrip.id);
+                  onSelectTrip?.(focusedTrip.id);
+                }}
+                className="cursor-pointer animate-fade-in"
+              >
+                <path d={d} fill="none" stroke="transparent" strokeWidth="18" />
+                {/* Glowing arc */}
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth="2.8"
+                  filter="url(#routeGlow)"
+                />
+                {/* Crisp animated direction flow */}
+                <path
+                  d={d}
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeOpacity="0.88"
+                  strokeWidth="1.5"
+                  className="animate-route-dash"
+                />
+                {/* Smooth gliding directional beacon */}
+                <circle r="3.6" fill="#FFFFFF" filter="url(#routeGlow)">
+                  <animateMotion dur="3.6s" repeatCount="indefinite" path={d} />
+                </circle>
+
+                {/* Pulsing Origin Marker */}
+                <circle cx={from.x} cy={from.y} r="10" fill="var(--to-accent-fill)" fillOpacity="0.28" className="animate-beacon" />
+                <circle cx={from.x} cy={from.y} r="4.6" fill="var(--to-accent-fill)" stroke="#080D11" strokeWidth="1.6" />
+
+                {/* Pulsing Destination Marker */}
+                <circle cx={to.x} cy={to.y} r="10" fill="var(--to-cyan)" fillOpacity="0.28" className="animate-beacon" />
+                <circle cx={to.x} cy={to.y} r="4.6" fill="var(--to-cyan)" stroke="#080D11" strokeWidth="1.6" />
+
+                {/* Floating Pill Label: ORIGIN */}
+                <g className="pointer-events-none animate-fade-in">
+                  <rect
+                    x={fromBox.bx}
+                    y={fromBox.by}
+                    width={fromBox.boxW}
+                    height={fromBox.boxH}
+                    rx="4"
+                    fill="#080D11"
+                    fillOpacity="0.93"
+                    stroke="var(--to-accent-fill)"
+                    strokeWidth="1"
                   />
-                )}
-              </g>
-            );
-          })}
+                  <circle cx={fromBox.bx + 9} cy={fromBox.by + fromBox.boxH / 2} r="2.5" fill="var(--to-accent-fill)" />
+                  <text
+                    x={fromBox.bx + 16}
+                    y={fromBox.by + 14.5}
+                    fill="#EDF2F7"
+                    fontSize="10"
+                    className="font-mono-tech font-semibold"
+                  >
+                    {fromBox.text}
+                  </text>
+                </g>
 
-          {/* Major Hub Markers */}
-          {(mapScope === "india" ? INDIA_MAJOR_HUBS : GUJARAT_MAJOR_HUBS).map((hub) => {
-            const p =
-              mapScope === "india"
-                ? projectIndia(hub.lat, hub.lng)
-                : projectGujarat(hub.lat, hub.lng);
-            return (
-              <g key={hub.label}>
-                <circle
-                  cx={p.x}
-                  cy={p.y}
-                  r={hub.hq ? 8 : 4.5}
-                  fill={hub.hq ? "var(--to-accent-fill)" : "var(--to-surface)"}
-                  fillOpacity={hub.hq ? 0.22 : 1}
-                  stroke={hub.hq ? "var(--to-accent-text)" : "var(--to-text-muted)"}
-                  strokeWidth="1.3"
-                />
-                <circle
-                  cx={p.x}
-                  cy={p.y}
-                  r={hub.hq ? 3.2 : 1.9}
-                  fill={hub.hq ? "var(--to-accent-text)" : "var(--to-cyan)"}
-                />
-                <text
-                  x={p.x + (hub.label === "Dwarka" || hub.label === "Mumbai" ? -7 : 7)}
-                  y={p.y + 3}
-                  textAnchor={hub.label === "Dwarka" || hub.label === "Mumbai" ? "end" : "start"}
-                  fontSize="8.8"
-                  fill={hub.hq ? "var(--to-accent-text)" : "var(--to-text-muted)"}
-                  className="font-mono-tech select-none"
-                >
-                  {hub.label}
-                </text>
-              </g>
-            );
-          })}
-
-          {/* Selected Trip Glowing Endpoints */}
-          {selectedTrip && (() => {
-            const from = resolveTripPoint(selectedTrip.source, mapScope, selectedTrip.id * 3);
-            const to = resolveTripPoint(selectedTrip.destination, mapScope, selectedTrip.id * 5);
-            return (
-              <g>
-                <circle cx={from.x} cy={from.y} r="9" fill="var(--to-accent-fill)" fillOpacity="0.3" className="animate-beacon" />
-                <circle cx={from.x} cy={from.y} r="4.2" fill="var(--to-accent-fill)" stroke="#080D11" strokeWidth="1.5" />
-                <circle cx={to.x} cy={to.y} r="9" fill="var(--to-cyan)" fillOpacity="0.3" className="animate-beacon" />
-                <circle cx={to.x} cy={to.y} r="4.2" fill="var(--to-cyan)" stroke="#080D11" strokeWidth="1.5" />
+                {/* Floating Pill Label: DESTINATION */}
+                <g className="pointer-events-none animate-fade-in">
+                  <rect
+                    x={toBox.bx}
+                    y={toBox.by}
+                    width={toBox.boxW}
+                    height={toBox.boxH}
+                    rx="4"
+                    fill="#080D11"
+                    fillOpacity="0.93"
+                    stroke="var(--to-cyan)"
+                    strokeWidth="1"
+                  />
+                  <circle cx={toBox.bx + 9} cy={toBox.by + toBox.boxH / 2} r="2.5" fill="var(--to-cyan)" />
+                  <text
+                    x={toBox.bx + 16}
+                    y={toBox.by + 14.5}
+                    fill="#EDF2F7"
+                    fontSize="10"
+                    className="font-mono-tech font-semibold"
+                  >
+                    {toBox.text}
+                  </text>
+                </g>
               </g>
             );
           })()}
 
-          {/* Corner Scale Stamp */}
-          <text x="664" y={mapScope === "india" ? 378 : 348} textAnchor="end" fontSize="8.5" fill="var(--to-text-subtle)" className="font-mono-tech uppercase tracking-wider">
-            {mapScope === "india" ? "INDIA · 28 STATES & 8 UTs" : "GUJARAT · 33 DISTRICTS"}
+          {/* Subtle Corner Scale Label */}
+          <text
+            x={svgW - 14}
+            y={svgH - 12}
+            textAnchor="end"
+            fontSize="8.5"
+            fill="var(--to-text-subtle)"
+            className="font-mono-tech uppercase tracking-wider select-none"
+          >
+            {isIndia ? "INDIA · 28 STATES & 8 UTs" : "GUJARAT · 33 DISTRICTS"}
           </text>
         </svg>
 
@@ -489,32 +555,32 @@ export function GujaratNetworkMap({ trips, compact = false, onSelectTrip }: Guja
         </div>
       </div>
 
-      {/* Selected Trip Inspector Footer */}
-      {selectedTrip && !compact && (
+      {/* Selected / Hovered Trip Inspector Footer */}
+      {focusedTrip && !compact && (
         <div className="px-4 py-3 border-t border-[var(--to-border)] bg-[var(--to-surface)] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
             <span className="font-mono-tech text-xs font-bold text-[var(--to-accent-text)]">
-              TR{String(selectedTrip.id).padStart(3, "0")}
+              TR{String(focusedTrip.id).padStart(3, "0")}
             </span>
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--to-text)] truncate">
               <MapPin className="h-3.5 w-3.5 text-[var(--to-accent-text)] shrink-0" />
-              <span className="truncate">{selectedTrip.source}</span>
+              <span className="truncate">{focusedTrip.source}</span>
               <ArrowRight className="h-3 w-3 text-[var(--to-text-subtle)] shrink-0" />
-              <span className="truncate">{selectedTrip.destination}</span>
+              <span className="truncate">{focusedTrip.destination}</span>
             </div>
-            <StatusBadge status={selectedTrip.status} normalizeTrip />
+            <StatusBadge status={focusedTrip.status} normalizeTrip />
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono-tech text-[var(--to-text-muted)]">
             <span className="flex items-center gap-1">
               <Truck className="h-3.5 w-3.5" />
-              {selectedTrip.vehicleLabel || "Unassigned"}
+              {focusedTrip.vehicleLabel || "Unassigned"}
             </span>
             <span className="flex items-center gap-1">
               <User className="h-3.5 w-3.5" />
-              {selectedTrip.driverName || "Unassigned"}
+              {focusedTrip.driverName || "Unassigned"}
             </span>
-            <span>{selectedTrip.plannedDistance} km</span>
+            <span>{focusedTrip.plannedDistance} km</span>
             <Link
               href="/trips"
               className="text-[var(--to-accent-text)] hover:underline font-semibold flex items-center gap-1"
