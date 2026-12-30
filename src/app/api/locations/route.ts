@@ -37,7 +37,7 @@ interface NominatimRow {
 
 export async function GET(request: NextRequest) {
   const q = request.nextUrl.searchParams.get("q")?.trim() || "";
-  const localMatches: SuggestedLocation[] = searchLocalIndiaLocations(q, 10).map((l) => ({
+  const localMatches: SuggestedLocation[] = searchLocalIndiaLocations(q, q.length === 0 ? 800 : 120).map((l) => ({
     name: l.name,
     state: l.state,
     region: l.region,
@@ -108,7 +108,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const merged = [...localMatches, ...osmMatches].slice(0, 14);
+    const merged = [...localMatches, ...osmMatches];
     queryCache.set(cacheKey, { expires: Date.now() + CACHE_TTL_MS, results: merged });
     return NextResponse.json({ results: merged });
   } catch {

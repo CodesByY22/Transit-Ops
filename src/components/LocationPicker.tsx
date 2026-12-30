@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, Globe2, Loader2, MapPin } from "lucide-react";
-import { searchLocalIndiaLocations } from "@/lib/india-locations";
+import { ALL_INDIA_LOCATIONS, searchLocalIndiaLocations } from "@/lib/india-locations";
 
 export interface SelectedLocation {
   name: string;
@@ -25,18 +25,22 @@ interface ApiSuggestion extends SelectedLocation {
   kind: string;
 }
 
+const INITIAL_RENDER_COUNT = 100;
+const LOAD_MORE_STEP = 120;
+
 export function LocationPicker({
   label,
   value,
   onChange,
   onSelect,
-  placeholder = "Type any Indian district or city (e.g. Surat, Mumbai, Jaipur)…",
+  placeholder = "Type or scroll any Indian district (A–Z)…",
 }: LocationPickerProps) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_RENDER_COUNT);
   const [suggestions, setSuggestions] = useState<ApiSuggestion[]>(() =>
-    searchLocalIndiaLocations("", 12).map((l) => ({
+    ALL_INDIA_LOCATIONS.map((l) => ({
       name: l.name,
       state: l.state,
       region: l.region,
@@ -48,6 +52,7 @@ export function LocationPicker({
   );
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function handleOutside(e: MouseEvent) {
@@ -59,12 +64,12 @@ export function LocationPicker({
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
 
-  // Instant local suggestions + debounced live pan-India OSM search
+  // Instant full A-Z local district matches + debounced live pan-India OSM search for towns/villages
   useEffect(() => {
     if (!open) return;
 
     const q = value.trim();
-    const local: ApiSuggestion[] = searchLocalIndiaLocations(q, 10).map((l) => ({
+    const local: ApiSuggestion[] = searchLocalIndiaLocations(q, 1000).map((l) => ({
       name: l.name,
       state: l.state,
       region: l.region,
@@ -75,6 +80,8 @@ export function LocationPicker({
     }));
     setSuggestions(local);
     setHighlightIndex(0);
+    setVisibleCount(INITIAL_RENDER_COUNT);
+    if (listRef.current) listRef.current.scrollTop = 0;
 
     if (q.length < 3) {
       setLoading(false);
@@ -93,7 +100,7 @@ export function LocationPicker({
           setHighlightIndex(0);
         }
       } catch {
-        // Keep instant local matches on network hiccup
+        // Keep full local district catalog on network error
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -118,6 +125,16 @@ export function LocationPicker({
     setOpen(false);
   };
 
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
+      setVisibleCount((prev) => (prev < suggestions.length ? prev + LOAD_MORE_STEP : prev));
+    }
+  };
+
+  const displayed = suggestions.slice(0, visibleCount);
+  const remaining = Math.max(0, suggestions.length - displayed.length);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       setOpen(true);
@@ -127,15 +144,15 @@ export function LocationPicker({
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setHighlightIndex((i) => (suggestions.length ? (i + 1) % suggestions.length : 0));
+      setHighlightIndex((i) => (displayed.length ? (i + 1) % displayed.length : 0));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setHighlightIndex((i) =>
-        suggestions.length ? (i - 1 + suggestions.length) % suggestions.length : 0
+        displayed.length ? (i - 1 + displayed.length) % displayed.length : 0
       );
-    } else if (e.key === "Enter" && suggestions[highlightIndex]) {
+    } else if (e.key === "Enter" && displayed[highlightIndex]) {
       e.preventDefault();
-      choose(suggestions[highlightIndex]);
+      choose(displayed[highlightIndex]);
     } else if (e.key === "Escape") {
       setOpen(false);
     }
@@ -179,13 +196,17 @@ export function LocationPicker({
       </div>
 
       {open && (
-        <div className="absolute left-0 right-0 top-[62px] z-[70] max-h-64 overflow-y-auto bg-[var(--to-surface)] border border-[var(--to-border-strong)] rounded-[6px] shadow-[var(--to-shadow-panel)] animate-fade-in">
+        <div
+          ref={listRef}
+          onScroll={handleScroll}
+          className="absolute left-0 right-0 top-[62px] z-[70] max-h-72 overflow-y-auto bg-[var(--to-surface)] border border-[var(--to-border-strong)] rounded-[6px] shadow-[var(--to-shadow-panel)] animate-fade-in"
+        >
           <div className="px-3 py-1.5 border-b border-[var(--to-border)] bg-[var(--to-surface-elevated)] font-mono-tech text-[9.5px] uppercase text-[var(--to-text-muted)] flex items-center justify-between sticky top-0 z-10">
             <span className="flex items-center gap-1.5">
               <Globe2 className="h-3 w-3 text-[var(--to-cyan)]" />
-              All India Districts &amp; Hubs
+              All India · A–Z
             </span>
-            <span>{loading ? "Searching India…" : `${suggestions.length} suggestions`}</span>
+            <span>{loading ? "Searching…" : `${suggestions.length} districts`}</span>
           </div>
 
           {suggestions.length === 0 ? (
@@ -196,7 +217,7 @@ export function LocationPicker({
             </div>
           ) : (
             <div className="divide-y divide-[var(--to-border)]/50">
-              {suggestions.map((item, idx) => {
+              {displayed.map((item, idx) => {
                 const isActive = idx === highlightIndex;
                 return (
                   <button
@@ -225,11 +246,21 @@ export function LocationPicker({
                           : "border-[var(--to-border)] text-[var(--to-text-subtle)]"
                       }`}
                     >
-                      {item.source === "osm" ? "Live" : item.kind === "Metro / Capital" ? "Metro" : item.state === "Gujarat" ? "GJ" : "Hub"}
+                      {item.source === "osm" ? "Live" : item.kind === "Metro / Capital" ? "Metro" : item.state === "Gujarat" ? "GJ" : "Dist"}
                     </span>
                   </button>
                 );
               })}
+
+              {remaining > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + LOAD_MORE_STEP)}
+                  className="w-full py-2.5 text-center font-mono-tech text-[10px] uppercase text-[var(--to-cyan)] hover:bg-[var(--to-surface-hover)] cursor-pointer"
+                >
+                  Scroll or click to load more ({remaining} remaining)
+                </button>
+              )}
             </div>
           )}
         </div>

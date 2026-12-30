@@ -2,6 +2,7 @@
 // Provides instant zero-latency suggestions and coordinate lookups before falling back to live OSM search.
 
 import { GUJARAT_LOCATIONS, type GujaratRegion } from "@/lib/gujarat-locations";
+import { ALL_INDIA_DISTRICTS } from "@/lib/all-india-districts";
 
 export interface IndiaLocationEntry {
   name: string;
@@ -93,18 +94,56 @@ const MAJOR_INDIA_HUBS: IndiaLocationEntry[] = [
   { name: "Puducherry", state: "Puducherry", region: "South", lat: 11.9416, lng: 79.8083, kind: "Metro / Capital", aliases: ["pondicherry"] },
 ];
 
-export const ALL_INDIA_LOCATIONS: IndiaLocationEntry[] = [
-  ...GUJARAT_LOCATIONS.map((g) => ({
-    name: g.name,
-    state: "Gujarat",
-    region: g.region,
-    lat: g.lat,
-    lng: g.lng,
-    kind: g.kind,
-    aliases: g.aliases,
-  })),
-  ...MAJOR_INDIA_HUBS,
-];
+export const ALL_INDIA_LOCATIONS: IndiaLocationEntry[] = (() => {
+  const combined: IndiaLocationEntry[] = [];
+  const seen = new Set<string>();
+
+  const add = (entry: IndiaLocationEntry) => {
+    const base = norm(entry.name.split("(")[0].split(",")[0]);
+    const st = norm(entry.state);
+    const key = `${base}|${st}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    // Also mark aliases so older spellings (e.g. "Bangalore", "Allahabad", "Ahmadabad") don't duplicate
+    entry.aliases?.forEach((a) => seen.add(`${norm(a)}|${st}`));
+    combined.push(entry);
+  };
+
+  // 1. Curated modern Gujarat 33 districts & industrial/port hubs first
+  for (const g of GUJARAT_LOCATIONS) {
+    add({
+      name: g.name,
+      state: "Gujarat",
+      region: g.region,
+      lat: g.lat,
+      lng: g.lng,
+      kind: g.kind,
+      aliases: g.aliases,
+    });
+  }
+
+  // 2. Major Indian metros, capitals & freight hubs
+  for (const h of MAJOR_INDIA_HUBS) {
+    add(h);
+  }
+
+  // 3. Complete 594-district India GeoJSON catalog (sorted A-Z)
+  for (const [name, state, lat, lng] of ALL_INDIA_DISTRICTS) {
+    add({
+      name,
+      state,
+      region: inferRegionFromCoords(lat, lng),
+      lat,
+      lng,
+      kind: "District HQ",
+    });
+  }
+
+  // Strictly alphabetical A -> Z for effortless scrolling
+  return combined.sort(
+    (a, b) => a.name.localeCompare(b.name) || a.state.localeCompare(b.state)
+  );
+})();
 
 function norm(s: string): string {
   return s.trim().toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ");
@@ -142,7 +181,7 @@ export function findIndiaLocation(query: string): IndiaLocationEntry | null {
   return null;
 }
 
-export function searchLocalIndiaLocations(query: string, limit = 16): IndiaLocationEntry[] {
+export function searchLocalIndiaLocations(query: string, limit = 1000): IndiaLocationEntry[] {
   const q = norm(query);
   if (!q) return ALL_INDIA_LOCATIONS.slice(0, limit);
 
