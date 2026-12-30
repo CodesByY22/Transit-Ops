@@ -9,13 +9,16 @@ import {
   updateDriver,
 } from "@/features/drivers/actions";
 import { isActiveTripStatus, maskPhoneNumber } from "@/lib/domain";
+import { PARIVAHAN_STATUS_URL, validateIndianDlFormat } from "@/lib/dl-validator";
 import { useToast } from "@/components/Toast";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
   AlertCircle,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Edit2,
+  ExternalLink,
   Eye,
   EyeOff,
   Loader2,
@@ -92,7 +95,10 @@ export default function DriverClient({
 
   const [selected, setSelected] = useState<DriverItem | null>(null);
   const [drawerMode, setDrawerMode] = useState<"none" | "detail" | "add" | "edit">("none");
+  const [licenseDraft, setLicenseDraft] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+
+  const liveDlCheck = useMemo(() => validateIndianDlFormat(licenseDraft), [licenseDraft]);
 
   useEffect(() => {
     if (searchParams.get("add") === "1" && canEdit) {
@@ -268,7 +274,7 @@ export default function DriverClient({
           {canEdit && (
             <button
               type="button"
-              onClick={() => { setSelected(null); setFormError(null); setDrawerMode("add"); }}
+              onClick={() => { setSelected(null); setLicenseDraft(""); setFormError(null); setDrawerMode("add"); }}
               className="btn-lime h-8.5 px-3.5 rounded-[5px] text-xs font-display font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" /> Add Driver
@@ -312,16 +318,39 @@ export default function DriverClient({
                       </div>
                     </td>
                     <td className="py-3 px-4 font-mono-tech whitespace-nowrap">
-                      <span className="text-[var(--to-text)]">{d.licenseNumber}</span>
-                      <span
-                        className={`ml-2 px-1.5 py-0.5 text-[9.5px] rounded-[3px] border font-bold ${
-                          d.licenseCategory === "HMV"
-                            ? "border-[var(--to-cyan)]/40 text-[var(--to-cyan)] bg-[var(--to-cyan-soft)]"
-                            : "border-[var(--to-border-strong)] text-[var(--to-text-muted)]"
-                        }`}
-                      >
-                        {d.licenseCategory}
-                      </span>
+                      {(() => {
+                        const dl = validateIndianDlFormat(d.licenseNumber);
+                        return (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[var(--to-text)]">{d.licenseNumber}</span>
+                            <span
+                              className={`px-1.5 py-0.5 text-[9.5px] rounded-[3px] border font-bold ${
+                                d.licenseCategory === "HMV"
+                                  ? "border-[var(--to-cyan)]/40 text-[var(--to-cyan)] bg-[var(--to-cyan-soft)]"
+                                  : "border-[var(--to-border-strong)] text-[var(--to-text-muted)]"
+                              }`}
+                            >
+                              {d.licenseCategory}
+                            </span>
+                            <span
+                              title={dl.summary}
+                              className={`px-1 py-0.5 text-[8.5px] uppercase rounded-[2px] border ${
+                                dl.formatStatus === "morth-valid"
+                                  ? "border-[var(--to-accent-border)] text-[var(--to-accent-text)] bg-[var(--to-accent-soft)]"
+                                  : dl.formatStatus === "legacy-short"
+                                  ? "border-[var(--to-amber)]/35 text-[var(--to-amber)] bg-[var(--to-amber-soft)]"
+                                  : "border-[var(--to-red)]/35 text-[var(--to-red)] bg-[var(--to-red-soft)]"
+                              }`}
+                            >
+                              {dl.formatStatus === "morth-valid"
+                                ? "RTO ✓"
+                                : dl.formatStatus === "legacy-short"
+                                ? "Legacy"
+                                : "Check"}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-4 font-mono-tech whitespace-nowrap">
                       {c.expired ? (
@@ -377,7 +406,7 @@ export default function DriverClient({
                       {canEdit && (
                         <button
                           type="button"
-                          onClick={() => { setSelected(d); setFormError(null); setDrawerMode("edit"); }}
+                          onClick={() => { setSelected(d); setLicenseDraft(d.licenseNumber); setFormError(null); setDrawerMode("edit"); }}
                           className="p-1.5 rounded-[4px] border border-[var(--to-border)] text-[var(--to-text-muted)] hover:text-[var(--to-accent-text)] cursor-pointer"
                           title="Edit Driver"
                         >
@@ -444,6 +473,102 @@ export default function DriverClient({
                   </div>
                 </div>
 
+                {/* RTO Format & Compliance Verification Card */}
+                {(() => {
+                  const dl = validateIndianDlFormat(selected.licenseNumber);
+                  return (
+                    <div className="panel-elevated rounded-[6px] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-mono-tech text-[10px] uppercase tracking-[0.12em] text-[var(--to-text-muted)]">
+                          DL Format &amp; Policy Audit
+                        </p>
+                        <span
+                          className={`font-mono-tech text-[9px] uppercase px-1.5 py-0.5 rounded-[3px] border font-bold ${
+                            dl.formatStatus === "morth-valid"
+                              ? "border-[var(--to-accent-border)] text-[var(--to-accent-text)] bg-[var(--to-accent-soft)]"
+                              : dl.formatStatus === "legacy-short"
+                              ? "border-[var(--to-amber)]/35 text-[var(--to-amber)] bg-[var(--to-amber-soft)]"
+                              : "border-[var(--to-red)]/35 text-[var(--to-red)] bg-[var(--to-red-soft)]"
+                          }`}
+                        >
+                          {dl.formatStatus === "morth-valid"
+                            ? "MoRTH Valid"
+                            : dl.formatStatus === "legacy-short"
+                            ? "Legacy Seed ID"
+                            : "Needs Review"}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[var(--to-text)]">
+                            {dl.formatStatus === "morth-valid" ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--to-accent-text)]" />
+                            ) : (
+                              <AlertCircle className="h-3.5 w-3.5 text-[var(--to-amber)]" />
+                            )}
+                            RTO Structure
+                          </span>
+                          <span className="font-mono-tech text-[var(--to-text-muted)] text-right">
+                            {dl.rtoOffice
+                              ? `${dl.stateCode}-${dl.rtoCode} · ${dl.rtoOffice}`
+                              : dl.stateName || dl.normalized}
+                          </span>
+                        </div>
+                        {dl.issueYear && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[var(--to-text)]">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--to-accent-text)]" />
+                              Decoded Issue Year
+                            </span>
+                            <span className="font-mono-tech text-[var(--to-text-muted)]">{dl.issueYear}</span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[var(--to-text)]">
+                            {!c.expired ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--to-accent-text)]" />
+                            ) : (
+                              <AlertCircle className="h-3.5 w-3.5 text-[var(--to-red)]" />
+                            )}
+                            Expiry Check
+                          </span>
+                          <span className={`font-mono-tech ${c.expired ? "text-[var(--to-red)]" : "text-[var(--to-text-muted)]"}`}>
+                            {c.expired ? `Expired (${Math.abs(c.daysLeft)}d ago)` : `${c.daysLeft}d remaining`}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[var(--to-text)]">
+                            {!c.suspended ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--to-accent-text)]" />
+                            ) : (
+                              <AlertCircle className="h-3.5 w-3.5 text-[var(--to-red)]" />
+                            )}
+                            Safety Compliance Hold
+                          </span>
+                          <span className={`font-mono-tech ${c.suspended ? "text-[var(--to-red)]" : "text-[var(--to-accent-text)]"}`}>
+                            {c.suspended ? "Suspended" : "Clear"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-[var(--to-border)] flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[9.5px] font-mono-tech text-[var(--to-text-subtle)]">
+                          Local format check (not live Parivahan API)
+                        </span>
+                        <a
+                          href={PARIVAHAN_STATUS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono-tech text-[10px] text-[var(--to-cyan)] hover:underline inline-flex items-center gap-1"
+                        >
+                          Verify on Parivahan <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="panel-elevated rounded-[6px] p-4 space-y-2 text-xs">
                   <div className="flex justify-between py-1 border-b border-[var(--to-border)]">
                     <span className="text-[var(--to-text-muted)]">Licence Expiry</span>
@@ -484,7 +609,7 @@ export default function DriverClient({
               {(canEdit || canSuspend || canDelete) && (
                 <div className="px-5 py-3.5 border-t border-[var(--to-border)] bg-[var(--to-surface-elevated)] flex items-center gap-2">
                   {canEdit && (
-                    <button type="button" onClick={() => { setFormError(null); setDrawerMode("edit"); }} className="btn-lime flex-1 h-9 rounded-[5px] text-xs font-display font-bold cursor-pointer">
+                    <button type="button" onClick={() => { setLicenseDraft(selected.licenseNumber); setFormError(null); setDrawerMode("edit"); }} className="btn-lime flex-1 h-9 rounded-[5px] text-xs font-display font-bold cursor-pointer">
                       Edit Record
                     </button>
                   )}
@@ -556,7 +681,14 @@ export default function DriverClient({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Licence Number</label>
-                  <input name="licenseNumber" required defaultValue={selected?.licenseNumber || ""} placeholder="DL-12345" className={`${inputClass} font-mono-tech uppercase`} />
+                  <input
+                    name="licenseNumber"
+                    required
+                    value={licenseDraft}
+                    onChange={(e) => setLicenseDraft(e.target.value)}
+                    placeholder="GJ0120220014582"
+                    className={`${inputClass} font-mono-tech uppercase`}
+                  />
                 </div>
                 <div className="space-y-1">
                   <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Licence Class</label>
@@ -566,6 +698,30 @@ export default function DriverClient({
                   </select>
                 </div>
               </div>
+
+              {/* Live Indian RTO Licence Decoder Preview */}
+              {licenseDraft.trim().length > 0 && (
+                <div
+                  className={`p-3 rounded-[5px] border text-[11px] font-mono-tech space-y-1 ${
+                    liveDlCheck.formatStatus === "morth-valid"
+                      ? "bg-[var(--to-accent-soft)] border-[var(--to-accent-border)] text-[var(--to-accent-text)]"
+                      : liveDlCheck.formatStatus === "legacy-short"
+                      ? "bg-[var(--to-amber-soft)] border-[var(--to-amber)]/35 text-[var(--to-amber)]"
+                      : "bg-[var(--to-red-soft)] border-[var(--to-red)]/35 text-[var(--to-red)]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>{liveDlCheck.summary}</span>
+                    {liveDlCheck.issueYear && <span>Issued {liveDlCheck.issueYear}</span>}
+                  </div>
+                  {liveDlCheck.issues.length > 0 && (
+                    <p className="text-[10px] opacity-90">{liveDlCheck.issues[0]}</p>
+                  )}
+                  <p className="text-[9.5px] opacity-75">
+                    Local MoRTH format check only — verify officially on parivahan.gov.in if needed.
+                  </p>
+                </div>
+              )}
               <div className="space-y-1">
                 <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">Licence Expiry Date</label>
                 <input
