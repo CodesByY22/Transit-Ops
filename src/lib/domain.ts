@@ -1,4 +1,4 @@
-import { findGujaratLocation } from "@/lib/gujarat-locations";
+import { findIndiaLocation } from "@/lib/india-locations";
 
 // Pure domain logic, state normalization, recommendation engine, and financial math.
 // Shared cleanly across Server Actions, Server Components, and Client Components.
@@ -197,9 +197,9 @@ export function rankVehiclesForCargo(
   });
 }
 
-// Region inference from all 33 Gujarat districts & major hubs
+// Region inference from all 33 Gujarat districts & 65+ major Indian freight hubs
 export function inferRegionFromLocation(location: string): string | null {
-  const match = findGujaratLocation(location);
+  const match = findIndiaLocation(location);
   if (match) return match.region;
   return null;
 }

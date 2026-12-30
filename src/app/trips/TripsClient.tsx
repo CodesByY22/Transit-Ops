@@ -22,8 +22,9 @@ import {
 import { useToast } from "@/components/Toast";
 import { StatusBadge } from "@/components/StatusBadge";
 import { CargoBayVisualizer, VehicleSilhouette } from "@/components/VehicleSilhouette";
-import { LocationPicker } from "@/components/LocationPicker";
-import { estimateGujaratRouteDistance } from "@/lib/gujarat-locations";
+import { LocationPicker, type SelectedLocation } from "@/components/LocationPicker";
+import { estimateGujaratRouteDistance, formatEtaFromDistance, haversineRoadDistanceKm } from "@/lib/gujarat-locations";
+import { findIndiaLocation } from "@/lib/india-locations";
 import {
   AlertTriangle,
   ArrowRight,
@@ -121,6 +122,8 @@ export default function TripsClient({
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [source, setSource] = useState("");
   const [destination, setDestination] = useState("");
+  const [sourceCoords, setSourceCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [destinationCoords, setDestinationCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [cargoWeight, setCargoWeight] = useState<number>(1200);
   const [plannedDistance, setPlannedDistance] = useState<number>(0);
   const [eta, setEta] = useState("Awaiting route");
@@ -262,6 +265,8 @@ export default function TripsClient({
     setStep(1);
     setSource("");
     setDestination("");
+    setSourceCoords(null);
+    setDestinationCoords(null);
     setCargoWeight(1200);
     setPlannedDistance(0);
     setEta("Awaiting route");
@@ -276,63 +281,88 @@ export default function TripsClient({
   // Automatic distance & ETA lookup:
   // 1) Instant offline estimate across all 33 Gujarat districts & hubs
   // 2) Live OSRM road route upgrade for exact driving distance (also supports ANY Indian city!)
-  const fetchLiveDistance = React.useCallback(async (src: string, dst: string) => {
-    const cleanSrc = src.trim();
-    const cleanDst = dst.trim();
-    if (!cleanSrc || !cleanDst || cleanSrc.toLowerCase() === cleanDst.toLowerCase()) {
-      setPlannedDistance(0);
-      setEta("Awaiting route");
-      setDistanceStatus("idle");
-      setDistanceLabel("");
-      return;
-    }
-
-    const instant = estimateGujaratRouteDistance(cleanSrc, cleanDst);
-    if (instant) {
-      setPlannedDistance(instant.distanceKm);
-      setEta(instant.eta);
-      setDistanceStatus("loading");
-      setDistanceLabel("Refining real road route…");
-    } else {
-      setDistanceStatus("loading");
-      setDistanceLabel("Looking up real driving distance…");
-    }
-
-    try {
-      const res = await fetch(
-        `/api/distance?source=${encodeURIComponent(cleanSrc)}&destination=${encodeURIComponent(cleanDst)}`
-      );
-      if (!res.ok) {
-        if (instant) {
-          setDistanceStatus("auto");
-          setDistanceLabel("Highway estimate (Gujarat district coords)");
-        } else {
-          setDistanceStatus("error");
-          setDistanceLabel("Location not found — pick a Gujarat district or enter km manually");
-        }
+  const fetchLiveDistance = React.useCallback(
+    async (
+      src: string,
+      dst: string,
+      srcC?: { lat: number; lng: number } | null,
+      dstC?: { lat: number; lng: number } | null
+    ) => {
+      const cleanSrc = src.trim();
+      const cleanDst = dst.trim();
+      if (!cleanSrc || !cleanDst || cleanSrc.toLowerCase() === cleanDst.toLowerCase()) {
+        setPlannedDistance(0);
+        setEta("Awaiting route");
+        setDistanceStatus("idle");
+        setDistanceLabel("");
         return;
       }
-      const data = (await res.json()) as {
-        distanceKm?: number;
-        eta?: string;
-        label?: string;
-      };
-      if (data.distanceKm && data.distanceKm > 0) {
-        setPlannedDistance(data.distanceKm);
-        setEta(data.eta || "Awaiting ETA");
-        setDistanceStatus("auto");
-        setDistanceLabel(data.label || "Real road route (OSRM)");
-      }
-    } catch {
-      if (instant) {
-        setDistanceStatus("auto");
-        setDistanceLabel("Highway estimate (offline)");
+
+      const resolvedSrc = srcC || findIndiaLocation(cleanSrc);
+      const resolvedDst = dstC || findIndiaLocation(cleanDst);
+      const instantKm =
+        resolvedSrc && resolvedDst ? haversineRoadDistanceKm(resolvedSrc, resolvedDst) : null;
+      const gujInstant = estimateGujaratRouteDistance(cleanSrc, cleanDst);
+
+      if (instantKm) {
+        setPlannedDistance(instantKm);
+        setEta(formatEtaFromDistance(instantKm));
+        setDistanceStatus("loading");
+        setDistanceLabel("Refining real road route (OSRM)…");
+      } else if (gujInstant) {
+        setPlannedDistance(gujInstant.distanceKm);
+        setEta(gujInstant.eta);
+        setDistanceStatus("loading");
+        setDistanceLabel("Refining real road route (OSRM)…");
       } else {
-        setDistanceStatus("error");
-        setDistanceLabel("Could not reach routing API — enter km manually");
+        setDistanceStatus("loading");
+        setDistanceLabel("Looking up real India driving distance…");
       }
-    }
-  }, []);
+
+      try {
+        const params = new URLSearchParams({ source: cleanSrc, destination: cleanDst });
+        if (resolvedSrc) {
+          params.set("fromLat", String(resolvedSrc.lat));
+          params.set("fromLng", String(resolvedSrc.lng));
+        }
+        if (resolvedDst) {
+          params.set("toLat", String(resolvedDst.lat));
+          params.set("toLng", String(resolvedDst.lng));
+        }
+        const res = await fetch(`/api/distance?${params.toString()}`);
+        if (!res.ok) {
+          if (instantKm) {
+            setDistanceStatus("auto");
+            setDistanceLabel("Highway estimate (Indian coords)");
+          } else {
+            setDistanceStatus("error");
+            setDistanceLabel("Location not found — pick a suggestion or enter km manually");
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          distanceKm?: number;
+          eta?: string;
+          label?: string;
+        };
+        if (data.distanceKm && data.distanceKm > 0) {
+          setPlannedDistance(data.distanceKm);
+          setEta(data.eta || "Awaiting ETA");
+          setDistanceStatus("auto");
+          setDistanceLabel(data.label || "Real road route (OSRM)");
+        }
+      } catch {
+        if (instantKm) {
+          setDistanceStatus("auto");
+          setDistanceLabel("Highway estimate (offline)");
+        } else {
+          setDistanceStatus("error");
+          setDistanceLabel("Could not reach routing API — enter km manually");
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!plannerOpen || distanceManuallyEdited) return;
@@ -341,17 +371,18 @@ export default function TripsClient({
     if (cleanSrc.length < 3 || cleanDst.length < 3 || cleanSrc.toLowerCase() === cleanDst.toLowerCase()) {
       return;
     }
-    // Instant local update right away so UI feels zero-latency
-    const instant = estimateGujaratRouteDistance(cleanSrc, cleanDst);
-    if (instant) {
-      setPlannedDistance(instant.distanceKm);
-      setEta(instant.eta);
+    const rSrc = sourceCoords || findIndiaLocation(cleanSrc);
+    const rDst = destinationCoords || findIndiaLocation(cleanDst);
+    if (rSrc && rDst) {
+      const km = haversineRoadDistanceKm(rSrc, rDst);
+      setPlannedDistance(km);
+      setEta(formatEtaFromDistance(km));
     }
     const timer = setTimeout(() => {
-      void fetchLiveDistance(cleanSrc, cleanDst);
-    }, 450);
+      void fetchLiveDistance(cleanSrc, cleanDst, sourceCoords, destinationCoords);
+    }, 380);
     return () => clearTimeout(timer);
-  }, [source, destination, plannerOpen, distanceManuallyEdited, fetchLiveDistance]);
+  }, [source, destination, sourceCoords, destinationCoords, plannerOpen, distanceManuallyEdited, fetchLiveDistance]);
 
   const handlePlannerSubmit = (dispatchNow: boolean) => {
     setPlannerError(null);
@@ -955,22 +986,32 @@ export default function TripsClient({
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     <LocationPicker
-                      label="Source Depot / District"
+                      label="Source City / District"
                       value={source}
                       onChange={(val) => {
                         setDistanceManuallyEdited(false);
+                        setSourceCoords(null);
                         setSource(val);
                       }}
-                      placeholder="e.g. Ahmedabad"
+                      onSelect={(loc: SelectedLocation) => {
+                        setDistanceManuallyEdited(false);
+                        setSourceCoords({ lat: loc.lat, lng: loc.lng });
+                      }}
+                      placeholder="e.g. Surat, Mumbai, Jaipur…"
                     />
                     <LocationPicker
-                      label="Destination Hub / District"
+                      label="Destination City / District"
                       value={destination}
                       onChange={(val) => {
                         setDistanceManuallyEdited(false);
+                        setDestinationCoords(null);
                         setDestination(val);
                       }}
-                      placeholder="e.g. Somnath (Gir Somnath)"
+                      onSelect={(loc: SelectedLocation) => {
+                        setDistanceManuallyEdited(false);
+                        setDestinationCoords({ lat: loc.lat, lng: loc.lng });
+                      }}
+                      placeholder="e.g. Ahmedabad, Delhi, Bengaluru…"
                     />
                   </div>
 
