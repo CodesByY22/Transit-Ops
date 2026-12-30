@@ -4,6 +4,7 @@ import { getVerifiedSession } from "@/lib/auth";
 import SidebarLayout from "@/components/SidebarLayout";
 import ExpensesClient from "./ExpensesClient";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function ExpensesPage() {

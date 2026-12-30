@@ -1,3 +1,5 @@
+import { findGujaratLocation } from "@/lib/gujarat-locations";
+
 // Pure domain logic, state normalization, recommendation engine, and financial math.
 // Shared cleanly across Server Actions, Server Components, and Client Components.
 
@@ -195,21 +197,10 @@ export function rankVehiclesForCargo(
   });
 }
 
-// Region inference from Gujarat depot/city names (for recommendation matching)
+// Region inference from all 33 Gujarat districts & major hubs
 export function inferRegionFromLocation(location: string): string | null {
-  const s = location.toLowerCase();
-  if (/(gandhinagar|ahmedabad|vatva|sanand|kalol|mansa|mehsana|palanpur|kadi|himmatnagar|idar)/.test(s)) {
-    return "North";
-  }
-  if (/(surat|bharuch|ankleshwar|valsad|vapi|navsari|baroda|vadodara|anand|nadiad)/.test(s)) {
-    return "South";
-  }
-  if (/(godhra|dahod)/.test(s)) {
-    return "East";
-  }
-  if (/(rajkot|morbi|jamnagar|gandhidham|mundra|porbandar|veraval|junagadh|jetpur|bhavnagar|alang|pipavav)/.test(s)) {
-    return "West";
-  }
+  const match = findGujaratLocation(location);
+  if (match) return match.region;
   return null;
 }
 

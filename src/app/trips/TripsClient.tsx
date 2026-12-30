@@ -22,6 +22,8 @@ import {
 import { useToast } from "@/components/Toast";
 import { StatusBadge } from "@/components/StatusBadge";
 import { CargoBayVisualizer, VehicleSilhouette } from "@/components/VehicleSilhouette";
+import { LocationPicker } from "@/components/LocationPicker";
+import { estimateGujaratRouteDistance } from "@/lib/gujarat-locations";
 import {
   AlertTriangle,
   ArrowRight,
@@ -120,8 +122,11 @@ export default function TripsClient({
   const [source, setSource] = useState("");
   const [destination, setDestination] = useState("");
   const [cargoWeight, setCargoWeight] = useState<number>(1200);
-  const [plannedDistance, setPlannedDistance] = useState<number>(80);
-  const [eta, setEta] = useState("2h 15m");
+  const [plannedDistance, setPlannedDistance] = useState<number>(0);
+  const [eta, setEta] = useState("Awaiting route");
+  const [distanceStatus, setDistanceStatus] = useState<"idle" | "loading" | "auto" | "manual" | "error">("idle");
+  const [distanceLabel, setDistanceLabel] = useState<string>("");
+  const [distanceManuallyEdited, setDistanceManuallyEdited] = useState(false);
   const [vehicleId, setVehicleId] = useState<number | null>(null);
   const [driverId, setDriverId] = useState<number | null>(null);
   const [plannerError, setPlannerError] = useState<string | null>(null);
@@ -258,12 +263,95 @@ export default function TripsClient({
     setSource("");
     setDestination("");
     setCargoWeight(1200);
-    setPlannedDistance(80);
-    setEta("2h 15m");
+    setPlannedDistance(0);
+    setEta("Awaiting route");
+    setDistanceStatus("idle");
+    setDistanceLabel("");
+    setDistanceManuallyEdited(false);
     setVehicleId(null);
     setDriverId(null);
     setPlannerError(null);
   };
+
+  // Automatic distance & ETA lookup:
+  // 1) Instant offline estimate across all 33 Gujarat districts & hubs
+  // 2) Live OSRM road route upgrade for exact driving distance (also supports ANY Indian city!)
+  const fetchLiveDistance = React.useCallback(async (src: string, dst: string) => {
+    const cleanSrc = src.trim();
+    const cleanDst = dst.trim();
+    if (!cleanSrc || !cleanDst || cleanSrc.toLowerCase() === cleanDst.toLowerCase()) {
+      setPlannedDistance(0);
+      setEta("Awaiting route");
+      setDistanceStatus("idle");
+      setDistanceLabel("");
+      return;
+    }
+
+    const instant = estimateGujaratRouteDistance(cleanSrc, cleanDst);
+    if (instant) {
+      setPlannedDistance(instant.distanceKm);
+      setEta(instant.eta);
+      setDistanceStatus("loading");
+      setDistanceLabel("Refining real road route…");
+    } else {
+      setDistanceStatus("loading");
+      setDistanceLabel("Looking up real driving distance…");
+    }
+
+    try {
+      const res = await fetch(
+        `/api/distance?source=${encodeURIComponent(cleanSrc)}&destination=${encodeURIComponent(cleanDst)}`
+      );
+      if (!res.ok) {
+        if (instant) {
+          setDistanceStatus("auto");
+          setDistanceLabel("Highway estimate (Gujarat district coords)");
+        } else {
+          setDistanceStatus("error");
+          setDistanceLabel("Location not found — pick a Gujarat district or enter km manually");
+        }
+        return;
+      }
+      const data = (await res.json()) as {
+        distanceKm?: number;
+        eta?: string;
+        label?: string;
+      };
+      if (data.distanceKm && data.distanceKm > 0) {
+        setPlannedDistance(data.distanceKm);
+        setEta(data.eta || "Awaiting ETA");
+        setDistanceStatus("auto");
+        setDistanceLabel(data.label || "Real road route (OSRM)");
+      }
+    } catch {
+      if (instant) {
+        setDistanceStatus("auto");
+        setDistanceLabel("Highway estimate (offline)");
+      } else {
+        setDistanceStatus("error");
+        setDistanceLabel("Could not reach routing API — enter km manually");
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!plannerOpen || distanceManuallyEdited) return;
+    const cleanSrc = source.trim();
+    const cleanDst = destination.trim();
+    if (cleanSrc.length < 3 || cleanDst.length < 3 || cleanSrc.toLowerCase() === cleanDst.toLowerCase()) {
+      return;
+    }
+    // Instant local update right away so UI feels zero-latency
+    const instant = estimateGujaratRouteDistance(cleanSrc, cleanDst);
+    if (instant) {
+      setPlannedDistance(instant.distanceKm);
+      setEta(instant.eta);
+    }
+    const timer = setTimeout(() => {
+      void fetchLiveDistance(cleanSrc, cleanDst);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [source, destination, plannerOpen, distanceManuallyEdited, fetchLiveDistance]);
 
   const handlePlannerSubmit = (dispatchNow: boolean) => {
     setPlannerError(null);
@@ -866,30 +954,24 @@ export default function TripsClient({
               {step === 1 && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    <div className="space-y-1">
-                      <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">
-                        Source Depot / Hub
-                      </label>
-                      <input
-                        type="text"
-                        value={source}
-                        onChange={(e) => setSource(e.target.value)}
-                        placeholder="e.g. Gandhinagar Depot"
-                        className="w-full h-10 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-sm text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">
-                        Destination Hub
-                      </label>
-                      <input
-                        type="text"
-                        value={destination}
-                        onChange={(e) => setDestination(e.target.value)}
-                        placeholder="e.g. Surat Hub"
-                        className="w-full h-10 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-sm text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]"
-                      />
-                    </div>
+                    <LocationPicker
+                      label="Source Depot / District"
+                      value={source}
+                      onChange={(val) => {
+                        setDistanceManuallyEdited(false);
+                        setSource(val);
+                      }}
+                      placeholder="e.g. Ahmedabad"
+                    />
+                    <LocationPicker
+                      label="Destination Hub / District"
+                      value={destination}
+                      onChange={(val) => {
+                        setDistanceManuallyEdited(false);
+                        setDestination(val);
+                      }}
+                      placeholder="e.g. Somnath (Gir Somnath)"
+                    />
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -906,14 +988,34 @@ export default function TripsClient({
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">
-                        Distance (km)
-                      </label>
+                      <div className="flex items-center justify-between gap-1">
+                        <label className="font-mono-tech text-[10px] uppercase text-[var(--to-text-muted)]">
+                          Distance (km)
+                        </label>
+                        {distanceManuallyEdited && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDistanceManuallyEdited(false);
+                              void fetchLiveDistance(source, destination);
+                            }}
+                            className="font-mono-tech text-[9.5px] uppercase text-[var(--to-cyan)] hover:underline cursor-pointer"
+                          >
+                            Auto
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="number"
                         min="1"
-                        value={plannedDistance}
-                        onChange={(e) => setPlannedDistance(Math.max(0, parseFloat(e.target.value) || 0))}
+                        value={plannedDistance || ""}
+                        placeholder="Auto"
+                        onChange={(e) => {
+                          setDistanceManuallyEdited(true);
+                          setDistanceStatus("manual");
+                          setDistanceLabel("Manual override");
+                          setPlannedDistance(Math.max(0, parseFloat(e.target.value) || 0));
+                        }}
                         className="w-full h-10 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-sm font-mono-tech font-bold text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]"
                       />
                     </div>
@@ -925,11 +1027,40 @@ export default function TripsClient({
                         type="text"
                         value={eta}
                         onChange={(e) => setEta(e.target.value)}
-                        placeholder="2h 15m"
+                        placeholder="Auto"
                         className="w-full h-10 bg-[var(--to-bg)] border border-[var(--to-border)] rounded-[5px] px-3 text-sm text-[var(--to-text)] focus:outline-none focus:border-[var(--to-accent-text)]"
                       />
                     </div>
                   </div>
+
+                  {/* Auto-Distance Status Strip */}
+                  {distanceStatus !== "idle" && (
+                    <div
+                      className={`px-3 py-2 rounded-[5px] border text-[11px] font-mono-tech flex items-center justify-between gap-2 ${
+                        distanceStatus === "error"
+                          ? "bg-[var(--to-amber-soft)] border-[var(--to-amber)]/35 text-[var(--to-amber)]"
+                          : distanceStatus === "loading"
+                          ? "bg-[var(--to-cyan-soft)] border-[var(--to-cyan)]/30 text-[var(--to-cyan)]"
+                          : "bg-[var(--to-accent-soft)] border-[var(--to-accent-border)] text-[var(--to-accent-text)]"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0 truncate">
+                        {distanceStatus === "loading" && <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />}
+                        {distanceStatus === "auto" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
+                        <span className="truncate">{distanceLabel}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDistanceManuallyEdited(false);
+                          void fetchLiveDistance(source, destination);
+                        }}
+                        className="underline shrink-0 cursor-pointer"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                  )}
 
                   {preferredRegion && (
                     <div className="p-3 rounded-[5px] bg-[var(--to-cyan-soft)] border border-[var(--to-cyan)]/30 text-xs text-[var(--to-cyan)] font-mono-tech">

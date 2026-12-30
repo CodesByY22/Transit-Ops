@@ -8,6 +8,7 @@ import { useToast } from "@/components/Toast";
 import { logout } from "@/features/auth/actions";
 import { BrandLogo } from "@/components/BrandLogo";
 import { CommandPalette } from "@/components/CommandPalette";
+import { LiveSync } from "@/components/LiveSync";
 import type { OperationalAlert } from "@/lib/ops-data";
 import {
   AlertTriangle,
@@ -346,6 +347,9 @@ export default function SidebarShellClient({
 
           {/* Right Controls */}
           <div className="flex items-center gap-2 shrink-0">
+            {/* Live PostgreSQL Auto-Sync Control */}
+            <LiveSync />
+
             {/* Command Palette Trigger */}
             <button
               type="button"

@@ -5,6 +5,7 @@ import SidebarLayout from "@/components/SidebarLayout";
 import TripsClient from "./TripsClient";
 import { isActiveTripStatus } from "@/lib/domain";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function TripsPage() {

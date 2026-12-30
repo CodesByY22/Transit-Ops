@@ -4,6 +4,7 @@ import { getVerifiedSession } from "@/lib/auth";
 import SidebarLayout from "@/components/SidebarLayout";
 import DriverClient from "./DriverClient";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function DriversPage() {

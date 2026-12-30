@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import SidebarLayout from "@/components/SidebarLayout";
 import SettingsClient from "./SettingsClient";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function SettingsPage() {

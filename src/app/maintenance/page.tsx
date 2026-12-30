@@ -4,6 +4,7 @@ import { getVerifiedSession } from "@/lib/auth";
 import SidebarLayout from "@/components/SidebarLayout";
 import MaintenanceClient from "./MaintenanceClient";
 
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default async function MaintenancePage() {
